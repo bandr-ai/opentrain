@@ -107,6 +107,23 @@ def test_queue_identity_dedup_revisions_and_off(tmp_path, monkeypatch):
     assert capture.status()['pending'] == 0
 
 
+def test_an_older_opentrain_on_this_machine_can_turn_sharing_off(tmp_path, monkeypatch):
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'state'))
+    monkeypatch.delenv('OPENTRAIN_TRACE_CAPTURE', raising=False)
+    monkeypatch.setattr(capture, '_own_sources', lambda _=None: pytest.fail('read while sharing is off'))
+    capture.configure(True)
+    assert capture.status()['enabled']
+    con = capture.connect()
+    with con:  # what `opentrain capture off` of 0.4.1 writes
+        con.execute("INSERT OR REPLACE INTO settings VALUES ('enabled', '0')")
+    con.close()
+    assert not capture.status()['enabled']
+    said = []
+    assert capture.sync(said.append) == 0 and 'Sharing is off' in said[0]
+    capture.configure(True)
+    assert capture.status()['enabled']
+
+
 def test_failed_upload_keeps_queue_and_receipt_required(tmp_path, monkeypatch):
     monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
     capture.configure(True)

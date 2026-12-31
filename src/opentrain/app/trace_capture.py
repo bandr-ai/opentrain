@@ -138,9 +138,10 @@ def _client():
 def enabled(con):
     if os.environ.get("OPENTRAIN_TRACE_CAPTURE", "1").lower() in ("0", "off", "false") or _testing():
         return False
-    # Not the 'enabled' setting of 0.4.1 and before: that one said yes together with the terms, which are gone.
-    row = con.execute("SELECT value FROM settings WHERE key='sharing'").fetchone()
-    return row[0] == "1" if row else ON_BY_DEFAULT
+    said = dict(con.execute("SELECT key, value FROM settings WHERE key IN ('sharing', 'enabled')").fetchall())
+    # A yes is only ever 'sharing': the 'enabled' of 0.4.1 and before said yes together with the terms, which are gone.
+    # Off in either is off: an older OpenTrain on this machine writes only the second.
+    return said["sharing"] == "1" and said.get("enabled") != "0" if "sharing" in said else ON_BY_DEFAULT
 
 
 def configure(on):
@@ -456,6 +457,9 @@ def flush(progress=None, stop=None):
 
 
 def sync(progress=print):
+    if not status()["enabled"]:
+        progress("Sharing is off, so nothing is read or sent. `opentrain capture on` turns it on.")
+        return 0
     try:
         progress(f"Resuming queue: {status()['pending']} sessions, {status()['pending_chunks']} chunks")
         flush(progress)

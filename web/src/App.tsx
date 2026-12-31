@@ -123,7 +123,7 @@ export default function App() {
     return (
       <div className="empty" style={{ paddingTop: "20vh" }}>
         <h2>Sign in from your terminal</h2>
-        <p>This browser is not paired with the OpenTrain server. Run <code>opentrain web</code> in your project; it opens a one-time sign-in link.</p>
+        <p>This browser is not signed in to OpenTrain yet. In your project folder, run the command you started OpenTrain with, like <code>uvx opentrain-cli web</code>. It opens this page signed in.</p>
       </div>
     );
   }

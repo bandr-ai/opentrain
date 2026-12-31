@@ -36,6 +36,7 @@ export default function ModelsHome() {
         <div className="home-starts" aria-label="Ways to start">
           {STARTERS.map((s) => <button key={s.title} type="button" onClick={() => fillComposer(s.text)}>{s.title}</button>)}
         </div>
+        {sessions.length === 0 && <p className="home-learn">New to training models? <a href="https://bandr.ai/learn/" target="_blank" rel="noreferrer">Start here</a></p>}
         {(waiting.length > 0 || running.length > 0) && <div className="home-now">
           {waiting.length > 0 && <section aria-label="Needs you"><h2>Needs you</h2>
             {waiting.map((w) => <a key={w.id} href={`#/c/${encodeURIComponent(w.id)}`}>

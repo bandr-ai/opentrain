@@ -115,12 +115,13 @@ def inferred(kind: str, trainer: str | None) -> list[str]:
     return []
 
 
-def assess(project: Any, steps: list[dict[str, Any]]) -> dict[str, Any]:
-    """Each step's needs, checked now (each distinct need once). Never raises: a check that fails says so."""
+def assess(project: Any, steps: list[dict[str, Any]], sid: str | None = None) -> dict[str, Any]:
+    """Each step's needs, checked now (each distinct need once). ``sid``: the chat the plan is for, whose own trainer
+    (``trainer_set``) is the one checked. Never raises: a check that fails says so."""
     try:
-        from opentrain.kernel.trainfile import for_project
+        from opentrain.kernel.trainfile import for_chat
 
-        trainer = for_project(project.directory).trainer
+        trainer = for_chat(project, sid).trainer
     except Exception:  # noqa: BLE001 - no Trainfile yet: only what the steps name
         trainer = None
     seen: dict[str, dict[str, Any]] = {}

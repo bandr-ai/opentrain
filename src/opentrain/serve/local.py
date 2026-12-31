@@ -28,6 +28,7 @@ asked with the thinking setting the version was trained with, and its address is
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -36,9 +37,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -364,10 +366,13 @@ def _port_busy(port: int) -> bool:
         return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
-def _wait(base_url: str, model: str, proc: subprocess.Popen | None, log: Path, timeout: float = 600) -> None:
+def _wait(base_url: str, model: str, proc: subprocess.Popen | None, log: Path, timeout: float = 600,
+          cancelled: Callable[[], bool] | None = None) -> None:
     """Until the server started here lists ``model``; it exiting first, or another model answering, is an error."""
     t0 = time.time()
     while time.time() - t0 < timeout:
+        if cancelled and cancelled():
+            raise LocalError("cancelled")
         if proc is not None and proc.poll() is not None:
             tail = "\n".join(log.read_text(errors="replace").strip().splitlines()[-8:]) if log.is_file() else ""
             raise LocalError(f"the local server exited ({proc.returncode}) before it answered; log {log}:\n{tail}")
@@ -403,12 +408,12 @@ def _kill_group(pid: int, grace: float = 10.0) -> bool:
     while time.time() - t0 < grace:
         try:
             os.killpg(pid, 0)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # macOS: not permitted once only unreaped children are left
             return True
         time.sleep(0.2)
     try:
         os.killpg(pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     return True
 
@@ -547,3 +552,133 @@ def stop(state: Path, version: str) -> bool:
                 raise LocalError(f"could not stop pid {pid}: {exc}; its record is kept") from None
     Registry(Path(state)).update(v.version, serving={k: val for k, val in (v.serving or {}).items() if k != "local"})
     return stopped
+
+
+# ------------------------------------------------------------------------------ the server an eval needs, while it runs
+
+DOWNLOAD_SECONDS = 3600
+"""How long an untrained model's server may take to answer: its first start downloads the weights."""
+
+_scoring: dict[str, dict[str, Any]] = {}
+_scoring_lock = threading.RLock()
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def base_endpoint(base: str):
+    """Where ``local/<base>`` answers while something scores it (``scoring``), or ``LocalError``."""
+    from opentrain.serve.serving import Endpoint
+
+    up = _scoring.get(f"local/{base}")
+    if not up:
+        raise LocalError(f"local/{base} answers while an eval scores it: run an eval of it")
+    return Endpoint(base_url=up["base_url"], model=base)
+
+
+def _serve_base(state: Path, base: str, thinking: bool | None, cancelled: Callable[[], bool] | None) -> dict[str, Any]:
+    """Start a server here for an untrained open model, with the runtime and thinking setting a version gets."""
+    from opentrain.recipes.models import chat_template_kwargs, serve_command
+
+    runtime, port = default_runtime(), _free_port()
+    kw = chat_template_kwargs(base, thinking)
+    if runtime == "mlx":
+        cmd = [*_uv([MLX_LM]), "mlx_lm.server", "--model", base, "--host", "127.0.0.1", "--port", str(port)]
+        if kw:
+            cmd += ["--chat-template-args", json.dumps(kw)]
+    elif runtime == "vllm":
+        cmd = serve_command(base, served_name=base, host="127.0.0.1", port=port)
+        if "--default-chat-template-kwargs" in cmd and kw:
+            cmd[cmd.index("--default-chat-template-kwargs") + 1] = json.dumps(kw)
+    else:
+        raise LocalError(f"an untrained model is served here with MLX (a Mac) or vLLM, not {runtime}: install vLLM, or "
+                         f"load it in {runtime} yourself and score it there")
+    logs = Path(state) / "serving"
+    logs.mkdir(parents=True, exist_ok=True)
+    log = logs / f"local-{base.replace('/', '--')}.log"
+    with log.open("a") as fh:
+        fh.write(f"\n$ {' '.join(cmd)}\n")
+        fh.flush()
+        proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                start_new_session=True)
+    base_url = f"http://127.0.0.1:{port}/v1"
+    try:
+        _wait(base_url, base, proc, log, DOWNLOAD_SECONDS, cancelled)
+    except BaseException:
+        _kill_group(proc.pid)
+        raise
+
+    def stop_it() -> None:
+        _kill_group(proc.pid)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)  # reaped: this process stays up long after the eval
+
+    return {"base_url": base_url, "stop": stop_it}
+
+
+def _start_for(state: Path, target: str, thinking: bool | None,
+               cancelled: Callable[[], bool] | None) -> dict[str, Any] | None:
+    """The server ``target`` needs on this machine, started; None when it answers without one."""
+    from opentrain.evals.registry import Registry, RegistryError
+    from opentrain.serve.serving import _running
+
+    if target.startswith("local/"):
+        return _serve_base(state, target.removeprefix("local/"), thinking, cancelled)
+    try:
+        v = Registry(Path(state)).get(target)
+    except RegistryError:
+        return None  # the eval's own path says so
+    s = v.serving or {}
+    if v.backend != "local" or s.get("base_url") or (s.get("local") and _running(s["local"])):
+        return None
+    run(state, v.version, port=_free_port())
+    return {"stop": lambda: stop(state, v.version)}
+
+
+@contextmanager
+def scoring(state: Path, target: str, thinking: bool | None = None,
+            cancelled: Callable[[], bool] | None = None) -> Iterator[None]:
+    """While an eval asks ``target``, the server on this machine that answers it: started when nothing serves it yet
+    and stopped after the last eval using it. ``target``: ``local/<hugging face id>``, a version trained here, or a
+    prompt version on either. Anything else, and a server the person started, is left alone."""
+    import re
+
+    from opentrain.evals.registry import Registry, RegistryError
+
+    for _ in range(3):  # a prompt version asks the model it wraps
+        if not re.match(r"^(version:)?v\d+$", target):
+            break
+        target = target.removeprefix("version:")
+        try:
+            v = Registry(Path(state)).get(target)
+        except RegistryError:
+            break
+        if not v.is_prompt:
+            break
+        target = v.checkpoint
+    if not re.match(r"^(v\d+$|local/.)", target):
+        yield
+        return
+    key = target if target.startswith("local/") else f"{state}:{target}"
+    with _scoring_lock:
+        up = _scoring.get(key)
+        if up is None:
+            up = _start_for(state, target, thinking, cancelled)
+            if up is not None:
+                _scoring[key] = {**up, "users": 0}
+        if key in _scoring:
+            _scoring[key]["users"] += 1
+    try:
+        yield
+    finally:
+        with _scoring_lock:
+            if up is not None and (rec := _scoring.get(key)):
+                rec["users"] -= 1
+                if rec["users"] <= 0:
+                    del _scoring[key]
+                    rec["stop"]()

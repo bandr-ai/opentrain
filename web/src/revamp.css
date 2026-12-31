@@ -364,6 +364,7 @@
 .home-starts { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; }
 .home-starts button { padding:7px 14px; border:1px solid var(--line); border-radius:999px; background:none; color:var(--muted); font:inherit; font-size:13.5px; cursor:pointer; }
 .home-starts button:is(:hover, :focus-visible) { color:var(--text); border-color:var(--line-strong); background:var(--wash); }
+.home-learn { margin:14px 0 0; text-align:center; color:var(--muted); font-size:13.5px; }
 .home-now { margin-top:28px; display:flex; flex-direction:column; gap:24px; }
 .home-now h2 { margin:0 0 4px; padding:0 12px; font:500 13px var(--sans); color:var(--muted); letter-spacing:0; }
 .home-now a { display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:8px; color:var(--text); font-size:14px; }

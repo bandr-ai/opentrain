@@ -40,6 +40,7 @@ value too: arithmetic on the rows' own values, beside the whole-set number.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -102,6 +103,7 @@ CONCURRENCY = {"claude-code": 4, "anthropic": 8, "openai": 8, "openrouter": 8, "
 """Rows asked at once, by who answers: Claude Code runs a process per answer on the person's plan; the APIs take
 a few at once before they throttle; our own vLLM servers take 64 (``opentrain_modal.serve``)."""
 DEFAULT_CONCURRENCY = 8
+MLX_CONCURRENCY = 4  # mlx_lm.server queues 5 new connections and resets the rest, which would lose rows
 BATCH_ROWS = 256  # rows vLLM answers together in a batched eval, and between progress reports
 READY_SECONDS = 1800  # a cold start: an image built, weights downloaded, the model loaded
 ROW_SECONDS = 300  # the longest one request waits for its answer (``complete``'s timeout)
@@ -290,7 +292,14 @@ def concurrency(target: str, state: Path | None = None) -> int:
     the model's provider takes without throttling (``CONCURRENCY``)."""
     if os.environ.get("OPENTRAIN_EVAL_CONCURRENCY"):
         return max(1, int(os.environ["OPENTRAIN_EVAL_CONCURRENCY"]))
-    return CONCURRENCY.get(_provider(target, state), DEFAULT_CONCURRENCY)
+    who = _provider(target, state)
+    if who == "local":
+        from opentrain.serve import local
+
+        with contextlib.suppress(local.LocalError):  # nothing here runs a model: starting it says so
+            if local.default_runtime() == "mlx":
+                return MLX_CONCURRENCY
+    return CONCURRENCY.get(who, DEFAULT_CONCURRENCY)
 
 
 def _provider(target: str, state: Path | None, depth: int = 0) -> str:
@@ -480,6 +489,10 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     t0 = time.time()
     workers = concurrency(target, state)
     pool = ThreadPoolExecutor(max_workers=workers)
+    from opentrain.kernel.progress import Cancelled
+    from opentrain.serve import local
+
+    here = contextlib.ExitStack()
     why: str | None = None
     try:
         if plan:
@@ -490,7 +503,13 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             futs, why = _batched(target, plan, rows, convs, inference, pool, one, st, meter,
                                  deadline=deadline, why_stop=why_stop, sampling=decoding["params"], gpus=serve_gpus)
         else:
-            deadline = t0 + deadline_seconds(len(rows), workers, max_tokens)
+            try:
+                here.enter_context(local.scoring(state, target, inference.get("thinking"), cancelled))
+            except local.LocalError as exc:
+                if cancelled and cancelled():
+                    raise Cancelled(f"the eval of {target} on {dataset} was cancelled before it started") from None
+                raise CompletionError(f"{target} did not start on this machine: {exc}") from None
+            deadline = time.time() + deadline_seconds(len(rows), workers, max_tokens)  # its rows, not a download
             try:
                 prepare(target, state)  # once for the job: a hung server is found here, not by every row
             except ServerDown as exc:
@@ -499,11 +518,11 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             futs = [] if down else [pool.submit(carry(one), r, ask) for r in rows]
         why = why or watch(futs, deadline, None if plan else stall_seconds(max_tokens))
     finally:
+        with contextlib.suppress(local.LocalError):  # one that will not stop must not lose the answers it gave
+            here.close()  # a server started here for this eval stops with it
         st["over"] = True  # rows still running when the eval stops are not waited for; their spend still settles
         pool.shutdown(wait=False, cancel_futures=True)
     if why == "cancelled" or (why is None and any(f.result().get("error") == "cancelled" for f in futs)):
-        from opentrain.kernel.progress import Cancelled
-
         raise Cancelled(f"the eval of {target} on {dataset} was cancelled; a part-run is not kept as a result")
     if down:
         raise CompletionError(f"{down[0][:600]}. The eval stopped instead of waiting on every row; read the "

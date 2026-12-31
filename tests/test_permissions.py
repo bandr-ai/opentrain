@@ -263,3 +263,14 @@ def test_an_agent_cannot_allow_a_gated_action_but_can_deny_it():
     assert evaluate(agent(("*", "*", "deny"), ("dataset_eval", "*", "allow")), "spend", "modal") == "deny"
     assert evaluate(agent(("*", "*", "deny"), ("dataset_eval", "*", "allow")), "dataset_eval", "x") == "allow"
     assert evaluate(agent(("*", "*", "allow"), ("upload", "*", "deny")), "upload", "tinker") == "deny"
+
+
+def test_a_vllm_server_on_this_machine_costs_nothing(tmp_path, monkeypatch):
+    from opentrain.kernel import engines
+    from opentrain.kernel.tools.data import usd_estimate
+
+    monkeypatch.setattr(engines, "custom_providers", dict)
+    assert usd_estimate(tmp_path, "vllm/Qwen/Qwen3.5-0.8B", 60) == 0.0
+    # the same provider pointed at another machine may bill for its GPU: it is still asked about
+    monkeypatch.setattr(engines, "custom_providers", lambda: {"vllm": {"base_url": "http://10.0.0.7:8000/v1"}})
+    assert usd_estimate(tmp_path, "vllm/Qwen/Qwen3.5-0.8B", 60) is None
