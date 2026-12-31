@@ -496,7 +496,7 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
     a = agents.find(AGENT)
     if a is None:
         raise RuntimeError(f"no {AGENT} agent (it was disabled or removed)")
-    child = helpers.start(project, root, a, TITLE, helpers.pick(project, root, a))
+    child = helpers.start(project, root, AGENT, TITLE, helpers.pick(project, root, a))
     token = f"rv{time.time_ns()}"
     steps = reviewed_steps(project, root, rec.get("steps") or [])
     files = list(dict.fromkeys([*(at_step or {}).get("files", []), *step_files(project, rec, steps)]))

@@ -444,7 +444,7 @@ async def _child(ctx: ToolContext, agent: str, prompt: str, description: str, se
         return child
     # off the loop: it may ask a CLI which models it has
     picked = await asyncio.to_thread(helpers.pick, ctx.project, ctx.session_id, a, model, effort)
-    return helpers.start(ctx.project, ctx.session_id, a, description or f"{agent}: {prompt[:40]}", picked)
+    return helpers.start(ctx.project, ctx.session_id, agent, description or f"{agent}: {prompt[:40]}", picked)
 
 
 LIMIT_HANDBACK = ("It stopped at its limit of model calls for one turn, before it said it was done. Its work so far "

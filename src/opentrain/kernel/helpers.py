@@ -78,9 +78,9 @@ def pick(project: Any, parent_id: str, agent: Any, model: str = "", effort: str 
             **({"effort": effort} if effort else {})}
 
 
-def start(project: Any, parent_id: str, agent: Any, title: str, picked: dict[str, str]) -> dict[str, Any]:
+def start(project: Any, parent_id: str, agent: str, title: str, picked: dict[str, str]) -> dict[str, Any]:
     """The helper's chat, on what ``pick`` chose."""
-    return project.create_session(title=title, agent=agent.name, parent_id=parent_id, **picked)
+    return project.create_session(title=title, agent=agent, parent_id=parent_id, **picked)
 
 
 def runs_on(project: Any, session: dict[str, Any]) -> str:
