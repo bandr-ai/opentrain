@@ -364,7 +364,7 @@ _DOLLARS = re.compile(r"-?\d+(?:\.\d+)?")
 PAID = {"modal": [["run"], ["deploy"], ["serve"], ["launch"]], "runpodctl": [["create"], ["start"]],
         "sky": [["launch"], ["exec"], ["start"], ["serve", "up"], ["jobs", "launch"]],
         "gcloud": [["compute", "instances", "create"]], "aws": [["ec2", "run-instances"]], "vastai": [["create"]],
-        "prime": [["pods", "create"]]}
+        "prime": [["pods", "create"]], "colab": [["new"], ["run"]]}
 """Programs and subcommands that start work a provider bills (a GPU, a cluster): never run as if they were free."""
 
 

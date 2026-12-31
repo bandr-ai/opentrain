@@ -4,12 +4,12 @@ way to stop it.
 Three pieces:
 
 * A registry (``<data home>/gpus.json``) of what OpenTrain itself started: a Modal training app, a
-  RunPod pod, a deployed serving app, and a Modal app an agent's command job started (``ModalWatch``),
+  RunPod pod, a Colab session, a deployed serving app, and a Modal app an agent's command job started (``ModalWatch``),
   each with its job and project. It is written when the thing starts and cleared when OpenTrain
   stops it, so after a crash it says what may still be running and which job it belonged to. Servers
   of every OpenTrain process on this machine write it, so each change is made under a file lock.
 * ``inventory``: what is running now, asked of each provider (free calls: ``modal app list``, RunPod's
-  ``GET /v2/pods``) plus local processes (training workers, local servers, samplers), with the price
+  ``GET /v2/pods``, ``colab sessions``) plus local processes (training workers, local servers, samplers), with the price
   per hour where it is known.
 * ``stop`` / ``reconcile``: stop one item, or, at server start, stop the training GPUs whose job is
   over (finished, failed, cancelled, or its worker is gone). Serving apps are never stopped on their
@@ -48,7 +48,7 @@ def _runpod_idle_minutes() -> float:
 
 @dataclass
 class Running:
-    provider: str  # modal | runpod | fireworks | tinker | local
+    provider: str  # modal | runpod | colab | fireworks | tinker | local
     kind: str  # training | serving | command | sampler | worker | app (a Modal app no record here explains)
     id: str  # provider id (Modal app id, RunPod pod id) or "pid:<n>"
     name: str
@@ -390,6 +390,13 @@ def runpod_terminate(pod_id: str, *, retries: int = 2) -> tuple[bool, str]:
     return False, f"could not terminate RunPod pod {pod_id}: {last}"
 
 
+def colab_stop(name: str, endpoint: str | None = None, before: list[str] | None = None) -> tuple[bool, str]:
+    """``colab stop -s``: the session is over when Colab says so, or no longer knows it."""
+    from opentrain.recipes.backends import colab_backend
+
+    return colab_backend.stop_session(name, endpoint, before)
+
+
 def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
     """SIGTERM the process group ``pid`` is in (a detached worker leads its own; a server ``uv run`` started is in
     uv's), wait, then SIGKILL. The worker's own cleanup (closing a remote session) runs on SIGTERM. A process in
@@ -472,6 +479,9 @@ def stop(item: Running, *, how: str = "stopped on request") -> tuple[bool, str]:
     elif item.provider == "runpod":
         ok, msg = runpod_terminate(item.id)
         confirmed = ok
+    elif item.provider == "colab":
+        ok, msg = colab_stop(item.id, item.extra.get("endpoint"), item.extra.get("before"))
+        confirmed = ok
     elif item.id.startswith("pid:"):
         ok, msg = kill_group(int(item.id[4:]))
         confirmed = ok
@@ -480,7 +490,7 @@ def stop(item: Running, *, how: str = "stopped on request") -> tuple[bool, str]:
     entry = registry().get(item.id)
     if confirmed:
         forget(item.id)
-    if entry and item.provider in ("modal", "runpod"):
+    if entry and item.provider in ("modal", "runpod", "colab"):
         _record_on_job(entry, release_record(stopped_state(ok, confirmed), f"{msg} ({how})"))
     return ok, msg
 
@@ -549,7 +559,7 @@ def _record_on_job(entry: dict[str, Any], rec: dict[str, Any]) -> None:
 
 
 def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -> dict[str, Any]:
-    """Stop whatever GPU a training job still holds (its Modal app or RunPod pod). For a job whose worker
+    """Stop whatever GPU a training job still holds (its Modal app, RunPod pod or Colab session). For a job whose worker
     died or that was cancelled while nothing was following it. Returns its ``release_record`` for the caller to
     write on the job. A stop that failed keeps its registry entry, so ``reconcile`` tries it again; a job
     already released is not stopped twice."""
@@ -563,6 +573,8 @@ def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -
         targets.append((job["modal_app"], modal_stop))
     if job.get("pod") and not str(job.get("checkpoint") or "").startswith("runpod://"):
         targets.append((job["pod"], runpod_terminate))
+    if job.get("colab_session"):
+        targets.append((job["colab_session"], lambda name: colab_stop(name, job.get("colab_endpoint"), job.get("colab_before"))))
     for rid, stop_fn in targets:
         held = True
         with using(job.get("modal_profile")):  # another account has no such app, and the GPU would bill on
@@ -579,7 +591,7 @@ def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -
         if log:
             log(line)
     if not held:
-        return release_record("not_needed", "the run held no Modal app or RunPod pod")
+        return release_record("not_needed", "the run held no Modal app, RunPod pod or Colab session")
     return release_record(stopped_state(ok_all, confirmed_all), "; ".join(lines))
 
 
@@ -733,6 +745,47 @@ def _runpod_items(pods: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) ->
     return items
 
 
+COLAB_NAME = re.compile(r"opentrain-colab-\d{14}-[0-9a-f]{6}")
+"""A session a run started: ``opentrain-`` and the job's id."""
+
+
+def _colab_sessions(reg: dict[str, dict[str, Any]]) -> list[dict[str, str]] | None:
+    """Colab's sessions; none, unasked, where its command line is not installed and no run here used it; None when
+    it could not be asked."""
+    from opentrain.recipes.backends import colab_backend as cb
+
+    if not cb.cli() and not any(e.get("provider") == "colab" for e in reg.values()):
+        return []
+    try:
+        return cb.sessions()
+    except cb.ColabError:
+        return None
+
+
+def _colab_items(sessions: list[dict[str, str]], reg: dict[str, dict[str, Any]]) -> list[Running]:
+    """The sessions OpenTrain started. The person's own notebooks are on the same list, and are left alone."""
+    ours = {e.get("endpoint"): rid for rid, e in reg.items() if e.get("provider") == "colab" and e.get("endpoint")}
+    items = []
+    for s in sessions:
+        name = s["name"] if COLAB_NAME.fullmatch(s["name"]) else ours.get(s["endpoint"])
+        if not name:
+            continue
+        entry = reg.get(name, {})
+        items.append(Running("colab", "training", name, name, "running", usd_per_hour=entry.get("usd_per_hour"),
+                             job_id=entry.get("job_id"), tracked=bool(entry), orphan=bool(entry and _job_over(entry)),
+                             detail=f"{s['gpu']} on Google Colab, billed in compute units",
+                             extra={"endpoint": s["endpoint"],
+                                    **({"project": entry["state_dir"]} if entry.get("state_dir") else {})}))
+    for rid, e in reg.items():  # asked for, never confirmed, and a session nobody named has appeared since
+        if e.get("provider") != "colab" or e.get("endpoint") or e.get("before") is None or rid in {i.id for i in items}:
+            continue
+        if found := [s["endpoint"] for s in sessions if s["name"] == "?" and s["endpoint"] not in e["before"]]:
+            items.append(Running("colab", "training", rid, rid, "unknown", job_id=e.get("job_id"), tracked=True,
+                                 detail=f"Colab never confirmed it; it may be {' or '.join(found)}. If that is not a "
+                                        f"notebook of yours: colab stop -s {found[0]}", extra={"before": e["before"]}))
+    return items
+
+
 def _processes() -> list[tuple[int, str]]:
     try:
         p = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10)
@@ -749,7 +802,8 @@ def _processes() -> list[tuple[int, str]]:
 WORKERS = {"opentrain.recipes.backends.local": ("local", "training"), "opentrain.recipes.backends.tinker_worker": ("tinker", "training"),
            "opentrain.recipes.backends.fireworks_worker": ("fireworks", "training"),
            "opentrain.recipes.backends.fireworks_sampler": ("fireworks", "sampler"),
-           "opentrain.recipes.backends.modal_backend": ("modal", "worker"), "opentrain.recipes.backends.runpod_backend": ("runpod", "worker")}
+           "opentrain.recipes.backends.modal_backend": ("modal", "worker"), "opentrain.recipes.backends.runpod_backend": ("runpod", "worker"),
+           "opentrain.recipes.backends.colab_backend": ("colab", "worker")}
 
 
 def _local_items(procs: list[tuple[int, str]]) -> list[Running]:
@@ -761,7 +815,8 @@ def _local_items(procs: list[tuple[int, str]]) -> list[Running]:
                 note = {"local": "this machine's GPU or CPU", "tinker": "billed per token while it trains",
                         "fireworks": "billed per token; its remote session closes when it exits",
                         "modal": "follows a Modal app (listed separately)",
-                        "runpod": "follows a RunPod pod (listed separately)"}[provider]
+                        "runpod": "follows a RunPod pod (listed separately)",
+                        "colab": "follows a Colab session (listed separately)"}[provider]
                 items.append(Running(provider if provider != "local" else "local", kind if kind != "worker" else "worker",
                                      f"pid:{pid}", mod.rsplit(".", 1)[-1], "running", usd_per_hour=None,
                                      job_id=job, tracked=True, detail=note))
@@ -775,7 +830,7 @@ def _local_items(procs: list[tuple[int, str]]) -> list[Running]:
     return items
 
 
-def inventory(*, providers: tuple[str, ...] = ("modal", "runpod", "local")) -> tuple[list[Running], list[str]]:
+def inventory(*, providers: tuple[str, ...] = ("modal", "runpod", "colab", "local")) -> tuple[list[Running], list[str]]:
     """What is running now, and a note per provider that could not be asked (offline, not connected)."""
     from opentrain.serve.modal_account import active, using
 
@@ -825,6 +880,13 @@ def inventory(*, providers: tuple[str, ...] = ("modal", "runpod", "local")) -> t
             unasked.add("runpod")
         else:
             items += _runpod_items(pods, reg)
+    if "colab" in providers:
+        found = _colab_sessions(reg)
+        if found is None:
+            notes.append("colab: not signed in here, or the listing failed")
+            unasked.add("colab")
+        else:
+            items += _colab_items(found, reg)
     if "local" in providers:
         items += _local_items(_processes())
     for rid, entry in reg.items():  # remembered, but its provider could not be asked: show it as unknown
@@ -864,7 +926,7 @@ def reconcile(*, stop_orphans: bool = True, log: Callable[[str], None] = lambda 
     for rid, entry in registry().items():
         if float(entry.get("since") or 0) >= listed_at:
             continue  # started while the providers were being listed: not in that listing, not gone
-        if entry.get("provider") in ("modal", "runpod") and rid not in seen and not any(
+        if entry.get("provider") in ("modal", "runpod", "colab") and rid not in seen and not any(
                 n.startswith(f"{entry['provider']}:") for n in notes):  # one place not asked: its entries are in seen
             forget(rid)  # the provider says it is gone
             _record_on_job(entry, release_record("released", f"{entry['provider']} no longer lists {rid} as running"))
@@ -877,7 +939,7 @@ def reconcile(*, stop_orphans: bool = True, log: Callable[[str], None] = lambda 
         elif it.orphan and stop_orphans:
             ok, msg = stop(it)
             lines.append(f"stopped a leftover {it.provider} training GPU (run {it.job_id} is over): {msg}" if ok else msg)
-        elif it.billing and it.state != "unknown" and it.kind in ("training", "serving", "command") and it.provider in ("modal", "runpod"):
+        elif it.billing and it.state != "unknown" and it.kind in ("training", "serving", "command") and it.provider in ("modal", "runpod", "colab"):
             price = f" (${it.usd_per_hour:.2f}/h)" if isinstance(it.usd_per_hour, (int, float)) else ""
             lines.append(f"{it.provider} {it.kind} {it.name} is up{price}: {it.detail}")
     for line in lines:
@@ -916,7 +978,7 @@ def cmd(args: Any) -> int:
         if any(i.billing and i.kind != "app" for i in items):
             print("\nStop all of it: opentrain gpus --stop")
         return 0
-    targets = [i for i in items if i.kind != "app" and (i.billing or i.provider in ("modal", "runpod"))]
+    targets = [i for i in items if i.kind != "app" and (i.billing or i.provider in ("modal", "runpod", "colab"))]
     if not targets:
         return 0
     print()

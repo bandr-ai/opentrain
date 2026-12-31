@@ -82,7 +82,7 @@ FINISH = frozenset({"stop", "error", "interrupted", "length", "other"})
 JOB_KINDS = frozenset({"train", "check", "command", "eval", "score", "generate", "import", "label", "ladder", "lint", "mine", "prove",
                        "rewrite", "sample", "subagent", "teach", "other"})
 """Every kind a job is started as (``jobs.start_local``; a test keeps them in step)."""
-BACKENDS = frozenset({"tinker", "river", "modal", "runpod", "local", "fireworks", "fake", "other", "none"})
+BACKENDS = frozenset({"tinker", "river", "modal", "runpod", "colab", "local", "fireworks", "fake", "other", "none"})
 JOB_STATES = frozenset({"succeeded", "failed", "cancelled", "other"})
 OUTCOMES = frozenset({"ok", "error", "interrupted"})
 INSTALLS = frozenset({"uvx", "uv", "pip", "source"})

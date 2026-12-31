@@ -6,6 +6,11 @@ says so here.
 
 ## [Unreleased]
 
+### Train on Google Colab
+- `trainer colab` trains on a Colab GPU with the compute units of your Google plan, through Google's own command line.
+  The adapter lands on your machine and the session stops when the run ends. See
+  [docs/providers/colab.md](docs/providers/colab.md).
+
 ## [0.4.1] - 2026-12-31
 
 ### Windows

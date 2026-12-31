@@ -32,7 +32,7 @@ SERVE_VLLM = "0.34.0"
 and transformers >=5.16.1,<5.23 (its PyPI metadata, read 2026-12-08); trl 1.19.0 supports vllm >=0.23,<0.35.
 Bump it here, then ``TRANSFORMERS`` and ``TORCH`` in ``backends/opentrain_modal.py`` to what it pins."""
 
-SELF_HOSTED = ("modal", "runpod", "local")
+SELF_HOSTED = ("modal", "runpod", "colab", "local")
 """Trainers whose trained model OpenTrain serves itself, with vLLM ``SERVE_VLLM``."""
 
 

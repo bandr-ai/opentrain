@@ -10,7 +10,7 @@ import pytest
 from opentrain.kernel.plugs import TrainSpec
 from opentrain.recipes.backends import JobStore, worker_main
 
-WORKERS = ("modal_backend", "runpod_backend", "tinker_worker", "fireworks_worker", "local")
+WORKERS = ("modal_backend", "runpod_backend", "colab_backend", "tinker_worker", "fireworks_worker", "local")
 
 
 @pytest.mark.parametrize("module", WORKERS)

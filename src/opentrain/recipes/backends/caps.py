@@ -7,7 +7,7 @@ finish under Modal's 24 h ceiling even if the estimate were that far off (certai
 
 The limits are the same knobs the trainers read: ``OT_TRAIN_TIMEOUT_S`` and ``OT_LOOP_TIMEOUT_S`` for the
 Modal app's functions (``opentrain_modal``; Modal allows up to 24 hours), ``OT_MAX_HOURS`` for a RunPod
-pod. Tinker and this machine have none.
+pod, ``OPENTRAIN_COLAB_MAX_HOURS`` for a Colab session. Tinker and this machine have none.
 """
 
 from __future__ import annotations
@@ -39,17 +39,21 @@ def cap_seconds(trainer: str, method: str, framework: str = "") -> float | None:
         return float(min(MODAL_MAX_S, float(os.environ.get(env) or default_h * 3600)))
     if trainer == "runpod":
         return float(os.environ.get("OT_MAX_HOURS") or 12) * 3600
+    if trainer == "colab":
+        from opentrain.recipes.backends.colab_backend import max_hours
+
+        return max_hours() * 3600
     return None
 
 
 def wall_seconds(trainer: str, spec: Any) -> tuple[float, str] | None:
     """The estimated wall clock of ``spec`` on ``trainer`` on the GPU it starts on (the trainer's own quote, a
     measured pace when there is one), and that GPU; None for a trainer without a limit."""
-    if trainer not in ("modal", "runpod"):
+    if trainer not in ("modal", "runpod", "colab"):
         return None
-    from opentrain.recipes.backends import modal_backend, runpod_backend
+    from opentrain.recipes.backends import colab_backend, modal_backend, runpod_backend
 
-    q = (runpod_backend if trainer == "runpod" else modal_backend).quote(spec)
+    q = {"modal": modal_backend, "runpod": runpod_backend, "colab": colab_backend}[trainer].quote(spec)
     return q["minutes"] * 60, q["gpus"][0]
 
 
@@ -67,11 +71,13 @@ def fits(trainer: str, spec: Any) -> tuple[str | None, str | None]:
     if got is None or got[0] <= SHARE * cap:
         return None, None
     wall, gpu = got
-    knob = {"modal": _modal_knob(spec.method, framework)[0], "runpod": "OT_MAX_HOURS"}[trainer]
+    knob = {"modal": _modal_knob(spec.method, framework)[0], "runpod": "OT_MAX_HOURS",
+            "colab": "OPENTRAIN_COLAB_MAX_HOURS"}[trainer]
     if trainer == "modal" and wall > CERTAIN * MODAL_MAX_S:
         return (f"this run is estimated at about {wall / 3600:.0f} h on Modal ({gpu}), over {CERTAIN}x the "
                 f"{MODAL_MAX_S // 3600} h Modal runs a function for at most"), None
     return None, (f"estimated about {wall / 3600:.1f} h on {trainer} ({gpu}; a rough estimate), over {SHARE:.0%} of "
                   f"its {cap / 3600:.0f} h limit ({knob}"
                   + (f"; Modal allows up to {MODAL_MAX_S // 3600} h" if trainer == "modal" else "")
-                  + "). At the limit it saves and stops; resume_from=<job> goes on from that save")
+                  + "). At the limit it saves and stops"
+                  + ("; resume_from=<job> goes on from that save" if trainer == "modal" else ""))

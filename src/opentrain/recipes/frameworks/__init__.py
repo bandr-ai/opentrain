@@ -1,6 +1,6 @@
 """Training frameworks: whose loop trains the model, as opposed to where it runs.
 
-A trainer (``opentrain.recipes.backends``) is compute: Modal, RunPod, Tinker, Fireworks, this machine. A framework
+A trainer (``opentrain.recipes.backends``) is compute: Modal, RunPod, Colab, Tinker, Fireworks, this machine. A framework
 is the training loop on it: OpenTrain's own (``gpu_train`` + ``algorithm``), Tinker's, Fireworks', and
 outside ones (TRL, ART, SkyRL) that run on a Modal GPU. The two vary separately, so one framework can run
 on several trainers and a trainer can host more than one framework. A job names its framework with
@@ -30,7 +30,7 @@ from opentrain.kernel.plugs import RECIPE_OPTIONS, Capabilities, TrainSpec
 FRAMEWORKS = ("own", "tinker", "river", "fireworks", "trl", "unsloth", "art", "skyrl")
 """Registered frameworks, each a module here with ``capabilities(trainer)``."""
 
-NATIVE = {"modal": "own", "runpod": "own", "local": "own", "tinker": "tinker", "river": "river",
+NATIVE = {"modal": "own", "runpod": "own", "colab": "own", "local": "own", "tinker": "tinker", "river": "river",
           "fireworks": "fireworks"}
 """The framework a trainer runs when a job names none."""
 

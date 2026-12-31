@@ -71,10 +71,10 @@ and a stop rule. Add your own in `.opentrain/skills/`.
 
 | Method | Learns from | Needs | Runs on |
 | --- | --- | --- | --- |
-| `sft` | the reference answers | answers | Modal, RunPod, Fireworks, Tinker, local |
-| `rejection` | the model's own answers that pass the grader | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker |
-| `opd` | a bigger same-family teacher scoring each of the model's tokens | a teacher (picked for you) | Modal, RunPod, Tinker |
-| `rl` | GRPO on the grader's score of the model's own samples | a grader that runs in the loop | Modal, RunPod, Fireworks, Tinker |
+| `sft` | the reference answers | answers | Modal, RunPod, Colab, Fireworks, Tinker, local |
+| `rejection` | the model's own answers that pass the grader | a grader that runs in the loop | Modal, RunPod, Colab, Fireworks, Tinker |
+| `opd` | a bigger same-family teacher scoring each of the model's tokens | a teacher (picked for you) | Modal, RunPod, Colab, Tinker |
+| `rl` | GRPO on the grader's score of the model's own samples | a grader that runs in the loop | Modal, RunPod, Colab, Fireworks, Tinker |
 
 The math for `rejection`, `opd` and `rl` is one file (`recipes/backends/algorithm.py`) on every trainer; what
 each trainer runs, and which recipe settings it applies, is declared in `opentrain/frameworks` and
@@ -197,6 +197,7 @@ success, failure, cancel and crash, and how to check nothing is left) is in
 [docs/providers/](./providers/README.md):
 [Modal](./providers/modal.md),
 [RunPod](./providers/runpod.md),
+[Google Colab](./providers/colab.md),
 [Tinker](./providers/tinker.md),
 [Fireworks](./providers/fireworks.md),
 [local](./providers/local.md).
@@ -211,6 +212,13 @@ RunPod's own CLI; a key from `runpodctl` or `RUNPOD_API_KEY` also works). OpenTr
 the vLLM image, trains there, keeps a copy of the adapter, and serves it from the same pod. Community
 cloud first, then secure. The pod deletes itself after 15 idle minutes (and after 12 hours in any
 case), so nothing bills on after OpenTrain is gone.
+
+## Training on Google Colab
+
+`trainer colab`. Uses the compute units of your Google plan, through Google's own command line: run
+`uv tool install google-colab-cli`, then `colab sessions` to sign in (macOS and Linux). OpenTrain opens a session on a
+GPU your plan gets, trains there, downloads the adapter to this machine and stops the session. See
+[colab.md](./providers/colab.md).
 
 ## Training on Modal
 

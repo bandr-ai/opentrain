@@ -58,6 +58,7 @@ to build the data, someone to run the GPUs, someone to say whether it really got
 <kbd>Your GPU</kbd>
 <a href="https://modal.com"><kbd>Modal</kbd></a>
 <a href="https://runpod.io"><kbd>RunPod</kbd></a>
+<a href="docs/providers/colab.md"><kbd>Google Colab</kbd></a>
 <a href="https://thinkingmachines.ai/tinker"><kbd>Tinker</kbd></a>
 <a href="https://fireworks.ai"><kbd>Fireworks</kbd></a>
 <kbd>River</kbd>
@@ -205,12 +206,12 @@ The full write-up: [Introducing OpenTrain](https://bandr.ai/write-up/opentrain/)
 
 | | |
 | --- | --- |
-| **Your GPU accounts** | [Modal](https://modal.com) (training and serving), [RunPod](https://runpod.io) |
+| **Your GPU accounts** | [Modal](https://modal.com) (training and serving), [RunPod](https://runpod.io), [Google Colab](docs/providers/colab.md) (training, on your Google plan's compute units) |
 | **Hosted training APIs** | [Tinker](https://thinkingmachines.ai/tinker), [Fireworks](https://fireworks.ai), River |
 | **Your own machine** | NVIDIA, AMD or Intel GPUs, and Apple silicon through Unsloth on MLX |
 | **Training loops** | Unsloth (default), TRL, ART, SkyRL, OpenTrain's own, or your own command |
 
-SFT, rejection sampling, on-policy distillation and RL are all available on Modal, RunPod and your own
+SFT, rejection sampling, on-policy distillation and RL are all available on Modal, RunPod, Colab and your own
 machine. Add the extra for yours: `modal`, `tinker` or `local`. `opentrain frameworks`
 lists every loop and where it runs.
 

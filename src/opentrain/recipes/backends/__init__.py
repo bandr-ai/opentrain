@@ -118,7 +118,8 @@ def trains_whole_sessions(trainer: str, framework: str) -> bool:
     """Whether the loop honours ``train: false`` and splits a session longer than ``max_tokens`` into windows:
     Tinker's, Fireworks', and OpenTrain's own on a GPU (``gpu_train.trace_tokens``). Any other would train the masked turns and
     cut the session short."""
-    return trainer in ("tinker", "fireworks", "fake") or (trainer in ("modal", "runpod") and framework == "own")
+    return trainer in ("tinker", "fireworks", "fake") or (
+        trainer in ("modal", "runpod", "colab") and framework == "own")
 
 
 def check(trainer: str, spec: TrainSpec) -> None:
@@ -134,11 +135,14 @@ def check(trainer: str, spec: TrainSpec) -> None:
     if trainer == "runpod" and (spec.extra or {}).get("resume_from"):
         raise ValueError("RunPod runs cannot resume: a run's saves are on its pod, which is deleted when the run "
                          "ends. Start the run again, or train on modal, which keeps saves on a volume")
+    if trainer == "colab" and (spec.extra or {}).get("resume_from"):
+        raise ValueError("Colab runs cannot resume: a run's saves are on its Colab machine, which goes away when the run "
+                         "ends. Start the run again, or train on modal, which keeps saves on a volume")
     cap = framework_check(spec, trainer)
     if trainer == "tinker" and (spec.extra or {}).get("thinking") and spec.base_model.startswith("thinkingmachines/"):
         raise ValueError("Inkling trains and samples as tml-renderers renders it, with no thinking switch: leave "
                          "thinking out (set the dataset's inference.thinking off), or train another model")
-    if trainer in ("modal", "runpod") and spec.method != "sft":
+    if trainer in ("modal", "runpod", "colab") and spec.method != "sft":
         from opentrain.recipes.backends.gpu_train import sampler_len, settings
 
         s = settings({"method": spec.method, "extra": spec.extra})
@@ -160,8 +164,8 @@ def check(trainer: str, spec: TrainSpec) -> None:
                                  f"and keeps one answer per example. Agent traces train on: {', '.join(there)}")
             if whole_session(row):
                 raise ValueError(f"{cap.framework} on {trainer} cannot train whole sessions: it would train the turns "
-                                 "marked train: false and cut sessions longer than max_tokens. Train them on modal "
-                                 "or runpod (OpenTrain's own loop) or tinker")
+                                 "marked train: false and cut sessions longer than max_tokens. Train them on modal, "
+                                 "runpod or colab (OpenTrain's own loop) or tinker")
 
 
 def spec_to_dict(spec: TrainSpec) -> dict[str, Any]:
@@ -298,9 +302,9 @@ class JobStore:
                          runtime=dict(job.get("runtime") or {}))
 
     def _release(self, job: dict[str, Any]) -> str:
-        """Stop the Modal app or RunPod pod a job whose worker is gone still holds, write the job's ``release``
+        """Stop the Modal app, RunPod pod or Colab session a job whose worker is gone still holds, write the job's ``release``
         record, and return a note for its detail."""
-        if not (job.get("modal_app") or job.get("pod")):
+        if not (job.get("modal_app") or job.get("pod") or job.get("colab_session")):
             return ""
         from opentrain.serve.gpus import release_job, write_release
 
@@ -425,6 +429,12 @@ def _runpod(state: Path) -> TrainerBackend:
     return RunPodBackend(state)
 
 
+def _colab(state: Path) -> TrainerBackend:
+    from opentrain.recipes.backends.colab_backend import ColabBackend
+
+    return ColabBackend(state)
+
+
 def _fake(state: Path) -> TrainerBackend:
     from opentrain.recipes.backends.fake import FakeBackend
 
@@ -436,6 +446,7 @@ BACKENDS: dict[str, Callable[[Path], TrainerBackend]] = {
     "river": _river,
     "modal": _modal,
     "runpod": _runpod,
+    "colab": _colab,
     "local": _local,
     "fireworks": _fireworks,
     "fake": _fake,
