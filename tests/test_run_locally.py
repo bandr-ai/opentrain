@@ -403,7 +403,7 @@ def test_a_busy_port_is_refused_and_a_failed_start_kills_its_group(project, step
     killed = []
     monkeypatch.setattr(local, "_port_busy", lambda port: False)
     monkeypatch.setattr(local.subprocess, "Popen", lambda cmd, **kw: Proc())
-    monkeypatch.setattr(local, "_kill_group", lambda pid: killed.append(pid))
+    monkeypatch.setattr(local, "_kill_group", lambda pid, **k: killed.append(pid))
 
     def interrupted(*a, **k):
         raise KeyboardInterrupt
@@ -850,22 +850,59 @@ def test_two_thinking_settings_get_a_server_each(project, mlx):
     assert [json.loads(a)["enable_thinking"] for *_, a in mlx()] == [False, True]
 
 
-@pytest.mark.skipif(not hasattr(os, "killpg"), reason="process groups")
-@pytest.mark.parametrize("how", ["SIGKILL", "SIGTERM"])
-def test_an_evals_server_ends_with_the_process_that_started_it(tmp_path, how):
+@contextlib.contextmanager
+def _held(tmp_path, script):
+    """``script`` as an eval's server, started by another process: ``(that process, the pid gpus lists, script's sleep)``."""
     code = ("import sys, time, pathlib; from opentrain.serve import local;"
-            "p = local._spawn(['sh', '-c', 'sleep 60 & echo $! > ' + sys.argv[1] + '; wait'], pathlib.Path(sys.argv[2]), tied=True);"
+            "p = local._spawn(['sh', '-c', sys.argv[1]], pathlib.Path(sys.argv[2]), tied=True);"
             "print(p.pid, flush=True); time.sleep(60)")
     kid = tmp_path / "kid"
-    holder = subprocess.Popen([sys.executable, "-c", code, str(kid), str(tmp_path / "log")], stdout=subprocess.PIPE, text=True)
+    holder = subprocess.Popen([sys.executable, "-c", code, f"sleep 60 & echo $! > {kid}; {script}", str(tmp_path / "log")],
+                              stdout=subprocess.PIPE, text=True)
     try:
         tied = int(holder.stdout.readline())
         assert _until(lambda: kid.exists() and kid.read_text().strip())
-        assert not _gone(int(kid.read_text()))
+        yield holder, tied, int(kid.read_text())
     finally:
+        holder.kill()
+        holder.wait(timeout=10)
+
+
+@pytest.mark.parametrize("how", ["SIGKILL", "SIGTERM"])
+def test_an_evals_server_ends_with_the_process_that_started_it(tmp_path, how):
+    with _held(tmp_path, "wait") as (holder, tied, server):
+        assert not _gone(server)
         holder.send_signal(getattr(signal, how))
         holder.wait(timeout=10)
-    assert _until(lambda: _gone(int(kid.read_text())) and _gone(tied))
+        assert _until(lambda: _gone(server) and _gone(tied))
+
+
+def test_an_evals_server_ends_with_what_holds_it_and_with_its_launcher(tmp_path):
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    with _held(tmp_path / "a", "wait") as (_, tied, server):
+        os.kill(tied, signal.SIGTERM)  # the pid `opentrain gpus` lists
+        assert _until(lambda: _gone(server))
+    with _held(tmp_path / "b", "exit 3") as (_, _, server):
+        assert _until(lambda: _gone(server))
+
+
+def test_gpus_stops_an_evals_server_that_another_process_started(tmp_path):
+    from opentrain.serve import gpus
+
+    with _held(tmp_path, "wait") as (_, tied, server):
+        t0 = time.time()
+        assert gpus.kill_group(tied) == (True, f"process {tied} stopped")  # exited, not collected by its starter
+        assert time.time() - t0 < 5 and _until(lambda: _gone(server))
+
+
+def test_an_eval_does_not_wait_out_the_grace_of_a_server_that_stopped(tmp_path):
+    proc = local._spawn(["sleep", "60"], tmp_path / "log", tied=True)
+    t0 = time.time()
+    local._end(proc)
+    assert time.time() - t0 < 5 and proc.returncode is not None
+    failed = local._spawn(["sh", "-c", "exit 3"], tmp_path / "log", tied=True)
+    assert failed.wait(timeout=10) == 3  # what the start's error names
 
 
 def test_stopping_a_server_this_process_started_leaves_nothing_behind():

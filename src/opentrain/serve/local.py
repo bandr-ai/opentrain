@@ -437,8 +437,9 @@ def _ours(pid: int, path: str) -> bool:
     return bool(cmd.strip()) and (not path or path in cmd)
 
 
-def _kill_group(pid: int, grace: float = 10.0) -> bool:
-    """SIGTERM to the server's process group (the uv launcher and the server under it), then SIGKILL."""
+def _kill_group(pid: int, grace: float = 10.0, collect: Callable[[], Any] = lambda: None) -> bool:
+    """SIGTERM to the server's process group (the uv launcher and the server under it), then SIGKILL. ``collect``:
+    collects the exit of a process this one started, which Linux counts as running until then."""
     import signal
 
     try:
@@ -447,6 +448,7 @@ def _kill_group(pid: int, grace: float = 10.0) -> bool:
         return False
     t0 = time.time()
     while time.time() - t0 < grace:
+        collect()
         try:
             os.killpg(pid, 0)
         except (ProcessLookupError, PermissionError):  # macOS: not permitted once only unreaped children are left
@@ -582,7 +584,7 @@ def _signal(proc: subprocess.Popen) -> None:
     """``_kill_group`` for a server this process started: one that already died is no error."""
     proc.poll()  # collects its exit: macOS refuses to signal a group with only an uncollected process in it
     with contextlib.suppress(PermissionError):  # it died just now
-        _kill_group(proc.pid)
+        _kill_group(proc.pid, collect=proc.poll)
 
 
 def _end(proc: subprocess.Popen) -> None:

@@ -396,6 +396,16 @@ def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
     this one's own group is signalled alone."""
     from opentrain.recipes.backends import pid_alive  # reaps a child of ours first, so an exited one is not "alive"
 
+    def alive() -> bool:
+        """An exited process its own parent has not collected yet (an eval's server, stopped from another OpenTrain) is not."""
+        if not pid_alive(pid):
+            return False
+        try:
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return True
+        return not state.stdout.strip().startswith("Z")
+
     if not pid_alive(pid):
         return True, f"process {pid} is not running"
     try:
@@ -417,10 +427,10 @@ def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
                 return False, f"could not signal process {pid}: {exc}"
         end = time.time() + (grace if sig == signal.SIGTERM else 3)
         while time.time() < end:
-            if not pid_alive(pid):
+            if not alive():
                 return True, f"process {pid} stopped"
             time.sleep(0.2)
-    return (not pid_alive(pid)), f"process {pid} {'stopped' if not pid_alive(pid) else 'did not stop'}"
+    return False, f"process {pid} did not stop"
 
 
 def modal_gone(app_id: str, timeout: float = 30.0, environment: str | None = None) -> bool | None:
@@ -776,7 +786,7 @@ def _local_items(procs: list[tuple[int, str]]) -> list[Running]:
             if not launcher and (("vllm" in cmd and "serve" in cmd and ("opentrain-" in cmd or "/models/local/" in cmd))
                                  or (("mlx_lm.server" in cmd or "llama-server" in cmd) and "/models/local/" in cmd)):
                 items.append(Running("local", "serving", f"pid:{pid}", cmd.split()[0].rsplit("/", 1)[-1], "running",
-                                     detail="a local model server OpenTrain started (opentrain model run)"))
+                                     detail="a local model server OpenTrain started (opentrain model run, or an eval)"))
     return items
 
 
