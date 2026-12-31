@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -15,7 +16,6 @@ from opentrain.kernel import helpers
 from opentrain.kernel.engines import agents as cli
 from opentrain.kernel.engines.scripted import ScriptedProvider
 from opentrain.kernel.llm import Model
-from opentrain.kernel.tool import ToolError
 
 
 @pytest.fixture
@@ -122,6 +122,11 @@ def test_who_decides(live, claude):
     assert helpers.pick(p, sid, find("check")) == {"model": "claude-code/sonnet"}
     p.store.update("session", sid, {"helper_model": "claude-code/opus", "helper_effort": "low"})
     assert helpers.pick(p, sid, find("check")) == {"model": "claude-code/opus", "effort": "low"}
+    p.store.update("session", sid, {"helper_model": "", "helper_effort": ""})
+    (d / "train.md").write_text("---\nmodel: claude-code/opus\n---\n")  # the chat's model comes from its agent's file
+    bare = p.create_session()["id"]
+    assert helpers.pick(p, bare, find("data")) == {"model": "claude-code/opus"}
+    p.store.update("session", sid, {"helper_model": "claude-code/opus", "helper_effort": "low"})
     assert helpers.pick(p, sid, find("check"), "claude-code/haiku") == {"model": "claude-code/haiku"}
 
 
@@ -135,9 +140,34 @@ def test_the_data_review_runs_on_the_chats_setting(live, claude, monkeypatch):
     review.start(p, sid, {"steps": []}, "fp", 0.01)
     assert [s["model"] for s in p.sessions(include_children=True) if s.get("parent_id") == sid] == ["claude-code/opus"]
     p.store.update("session", sid, {"helper_model": "openai/gpt-6.1"})  # disconnected since: said, not swapped
-    with pytest.raises(ToolError, match="no OpenAI key"):
-        review.start(p, sid, {"steps": []}, "fp2", 0.01)
+    failed = []
+    monkeypatch.setattr(review, "fail", lambda project, root, token, why: failed.append(why))
+    asked = []
+    monkeypatch.setattr(helpers, "check", lambda *a, real=helpers.check: (asked.append(threading.current_thread()), real(*a)))
+    assert "started by itself" in review.start(p, sid, {"steps": []}, "fp2", 0.01)  # so a paid step is still held for it
     _ended(live, sid)
+    assert "no OpenAI key" in failed[0] and asked[0] is not threading.current_thread()  # it never holds up the server
+    _ended(live, sid)
+
+
+def test_an_effort_left_from_another_model_never_refuses_a_helper(live, claude):
+    p = live.hub.project(live.proj)
+    c, sid, _ = _chat(live)
+    p.store.update("session", sid, {"helper_effort": "high"})  # set while the chat ran on a model that takes it
+    ScriptedProvider.register("chat", [[{"tool": "subagent", "input": CHECK}]])
+    c.post(f"/api/session/{sid}/prompt", {"text": "again"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 30})
+    assert [x["tool"]["state"] for m in p.messages(sid) for x in m["parts"] if x["type"] == "tool"] == ["completed"]
+
+
+def test_a_refused_name_is_answered_with_the_closest(monkeypatch):
+    from opentrain.kernel import engines
+
+    rows = [Model("cursor", f"old-{i}", "") for i in range(99)] + [Model("cursor", "claude-opus-5-high", "")]
+    monkeypatch.setattr(engines, "providers", lambda: [engines.ProviderInfo("cursor", "Cursor", "agent", connected=True, models=rows),
+                                                       engines.ProviderInfo("codex", "Codex", "agent", connected=True, models=rows)])
+    said = helpers.connected("cursor/claude-opus-high")
+    assert said.startswith("- Cursor: cursor/claude-opus-5-high") and "and 88 more" in said and "Codex" not in said
 
 
 def test_a_cli_that_lists_its_models_refuses_others_and_claude_takes_new_ones(monkeypatch):
@@ -148,6 +178,7 @@ def test_a_cli_that_lists_its_models_refuses_others_and_claude_takes_new_ones(mo
     monkeypatch.setattr(cli, "_live", {})
     assert helpers.cannot_run("x/m1") is None and "no model 'm2'" in helpers.cannot_run("x/m2")
     assert helpers.cannot_run("claude-code/claude-opus-9") is None  # out after this release
+    helpers.check("claude-code/claude-opus-9", "high")
     monkeypatch.setattr(cli, "_live", {})
     spec.list_models = lambda exe: (_ for _ in ()).throw(RuntimeError("offline"))
     assert helpers.cannot_run("x/m2") is None  # it could not be asked: the CLI itself will say

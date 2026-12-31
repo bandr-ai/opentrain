@@ -505,6 +505,11 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
     _put(project, root, review)
 
     def work(job: Any) -> dict[str, Any]:
+        try:  # here, not before the job: it may ask a CLI, and a reviewer that cannot run is said on the plan
+            helpers.check(child["model"])
+        except helpers.ToolError as exc:
+            fail(project, root, token, str(exc))
+            return (_plan(project, root) or {}).get("review") or {}
         try:  # the brief reads the data files to count their rows: in the job, so the step that started it never waits
             text = brief(project, root, rec, at_step)
         except Exception as exc:  # noqa: BLE001 - whatever went wrong is the reason on the plan

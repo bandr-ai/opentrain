@@ -473,12 +473,12 @@ export function Composer({ onSend, model, setModel, effort, setEffort, redirect,
         )}
         <MdEditor ref={ed} id="composer" placeholder={placeholder} onKey={onKey} onFiles={(f) => addRef.current(f)}
           onChange={(md, n) => { setTextState(md); setNcites(n); setPick(0); }} />
-        {helpers?.model && setHelpers && (
+        {helpers && (helpers.model || helpers.effort) && setHelpers && (
           <div className="helpers-on">
             <span>Subagents run on</span>
-            <ModelPicker variant="quiet" named value={helpers.model} models={models} title="The model new subagents of this chat run on"
+            <ModelPicker variant="quiet" named value={helpers.model} fallback={model} models={models} title="The model new subagents of this chat run on"
               onChange={(ref) => setHelpers(ref, helpers.effort)} effort={helpers.effort} onEffort={(e) => setHelpers(helpers.model, e)} />
-            <button type="button" aria-label="Run subagents on this chat's model" title="Run subagents on this chat's model"
+            <button type="button" aria-label="Stop choosing a model for subagents" title="Stop choosing: subagents run on this chat's model again"
               onClick={() => setHelpers("", "")}>×</button>
           </div>
         )}

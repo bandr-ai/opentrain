@@ -171,7 +171,9 @@ def model_info(ref: str) -> Model:
             return m
     from opentrain.kernel.engines.agents import cached_model
 
-    return cached_model(provider, mid) or Model(provider, mid, mid)
+    # a Claude model newer than this list takes an effort as the others do
+    return cached_model(provider, mid) or Model(provider, mid, mid,
+                                                efforts=CLAUDE_EFFORTS if provider == "claude-code" else ())
 
 
 def default_model() -> str:

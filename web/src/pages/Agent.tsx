@@ -178,11 +178,12 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
 
   // only an effort the picked model takes is sent: one left from another model would be refused
   const setHelpers = (model: string, effort: string) => {
-    const was = { helper_model: session?.helper_model, helper_effort: session?.helper_effort };
-    const now = { helper_model: model, helper_effort: models.find((m) => m.ref === model)?.efforts?.includes(effort) ? effort : "" };
-    const put = (v: typeof was) => patchSession((s) => (s?.id === sid ? { ...s, ...v } : s));
-    put(now); // at once: an effort picked right after the model goes with that model
-    void api.patch(`/api/session/${sid}`, now).catch((e) => { put(was); toastError(e); });
+    const takes = models.find((m) => m.ref === (model || session?.model))?.efforts;
+    const now = { helper_model: model, helper_effort: takes?.includes(effort) ? effort : "" };
+    patchSession((s) => (s?.id === sid ? { ...s, ...now } : s)); // at once: an effort picked right after the model goes with that model
+    const here = apiAt();
+    void here.patch(`/api/session/${sid}`, now).catch((e) => { toastError(e);
+      void here.get<Session>(`/api/session/${sid}`).then((s) => patchSession((was) => (was?.id === s.id ? merge(was, s) : was))).catch(() => {}); });
   };
 
   const onSend = async (text: string, files: SentFile[] = [], force = false) => {

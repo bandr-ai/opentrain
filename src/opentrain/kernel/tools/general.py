@@ -426,6 +426,7 @@ async def _child(ctx: ToolContext, agent: str, prompt: str, description: str, se
     """The subagent's session: a new child of this chat, or the one ``session_id`` names (a follow-up)."""
     from opentrain.kernel import helpers
 
+    effort = effort.strip().lower()
     agents = ctx.project.services["agents"]
     a = agents.find(agent)
     if a is None or not a.subagent:
@@ -439,11 +440,14 @@ async def _child(ctx: ToolContext, agent: str, prompt: str, description: str, se
             raise ToolError("that session is not a subagent of this one")
         on = helpers.runs_on(ctx.project, child)
         if (model and model != on) or (effort and effort != child.get("effort")):
-            raise ToolError(f"subagent {session_id} keeps the model and effort it started with ({on}): send the "
+            at = f" at {child['effort']} effort" if child.get("effort") else ""
+            raise ToolError(f"subagent {session_id} keeps the model and effort it started with ({on}{at}): send the "
                             "follow-up without them, or start a new subagent")
         return child
-    # off the loop: it may ask a CLI which models it has
-    picked = await asyncio.to_thread(helpers.pick, ctx.project, ctx.session_id, a, model, effort)
+    picked = helpers.pick(ctx.project, ctx.session_id, a, model, effort)
+    if effort or picked["model"] != helpers.runs_on(ctx.project, ctx.project.session(ctx.session_id)):
+        # off the loop: it may ask a CLI which models it has. Only an effort this call names is refused
+        await asyncio.to_thread(helpers.check, picked["model"], effort)
     return helpers.start(ctx.project, ctx.session_id, agent, description or f"{agent}: {prompt[:40]}", picked)
 
 
@@ -596,13 +600,13 @@ async def _subagent_model(ctx: ToolContext, model: str, effort: str = "") -> Too
     session = ctx.project.session(ctx.session_id)
     if session.get("parent_id"):
         raise ToolError("subagents cannot start subagents, so there is no model to set")
-    own = model == "chat"
+    own, effort = model == "chat", effort.strip().lower()
     ref = helpers.runs_on(ctx.project, session) if own else model
     if effort or not own:
         await asyncio.to_thread(helpers.check, ref, effort)
     ctx.project.store.update("session", ctx.session_id, {"helper_model": "" if own else model, "helper_effort": effort})
     return ToolResult(f"New subagents of this chat run on {ref}{f' at {effort} effort' if effort else ''}"
-                      f"{', its own model' if own else ''}. Those already started keep theirs.", title=ref)
+                      f"{', its own model, unless their agent file names one' if own else ''}. Those already started keep theirs.", title=ref)
 
 
 async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description: str = "",
@@ -768,8 +772,8 @@ def tools() -> list[Tool]:
         Tool("subagent_model", "Set the model every new subagent of this chat runs on, when the person asks for one "
              "('use Opus for the subagents'). It also covers the ones OpenTrain starts itself: recipe and framework "
              "research, and the data review. Subagents already started keep theirs.",
-             schema({"model": {"type": "string", "description": "provider/model, e.g. claude-code/opus; `chat` goes "
-                                                                "back to this chat's own model"},
+             schema({"model": {"type": "string", "description": "provider/model, e.g. claude-code/opus; `chat` ends "
+                                                                "the setting (this chat's own model again)"},
                      "effort": {"type": "string", "description": "how hard they think; this chat's own by default"}},
                     ["model"]),
              _subagent_model, title=lambda a: a["model"]),

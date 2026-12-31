@@ -241,7 +241,7 @@ A subagent runs on the model of the chat that starts it, unless another is named
 
 1. the agent's `subagent` call, for that one subagent (`model`, `effort`);
 2. the chat's setting, for every new one, including the recipe research and data review that OpenTrain starts itself.
-   Say "use Opus for the subagents"; it then shows beside the chat's model, where you can change it;
+   Say "use Opus for the subagents"; it then shows above the message bar, where you can change it;
 3. `model:` in the agent's file, for every chat of the project.
 
 `claude-code/opus`, `sonnet` and `haiku` are the newest that your installed Claude Code has, so they need no change when a
