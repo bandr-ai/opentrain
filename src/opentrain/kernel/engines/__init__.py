@@ -6,7 +6,7 @@ A model is named ``provider/model`` (``anthropic/claude-opus-5-6``, ``openrouter
 - ``anthropic``: the Messages API through the official SDK (``pip install opentrain-cli[anthropic]``).
 - OpenAI-compatible: ``openai``, ``openrouter``, ``together``, ``groq``, ``ollama``, ``lmstudio``,
   ``vllm`` and any ``providers`` entry in ``opentrain.jsonc`` with a ``base_url``.
-- Agent providers: ``claude-code``, ``codex`` and ``cursor``. They run the user's own CLI under their
+- Agent providers: ``claude-code``, ``codex``, ``cursor`` and ``antigravity``. They run the user's own CLI under their
   own login; that CLI runs its own loop and calls OpenTrain's tools back through the MCP bridge,
   so permissions, spend and the event log apply exactly as with a direct provider.
 
@@ -54,6 +54,7 @@ CATALOGUE: list[Model] = [
     Model("claude-code", "haiku", "Claude Code · Claude Haiku, latest (your login)", 1_000_000, 128_000),
     Model("codex", "default", "Codex (your ChatGPT login, its default model)", 272_000, 128_000),
     Model("cursor", "default", "Cursor (your login, its default model)", 200_000, 64_000),
+    Model("antigravity", "default", "Antigravity (your login, its default model)", 0, 64_000),  # 0: not known
     Model("openai", "gpt-6.1", "GPT 6.1", 400_000, 128_000, 2.0, 10.0, True),
     Model("openrouter", "qwen/qwen3-coder", "Qwen3 Coder (OpenRouter)", 262_000, 32_000, 0.3, 1.2),
     # Fireworks serverless chat models that accept tool calls, so one API key can run the agent loop.
@@ -69,8 +70,8 @@ CATALOGUE: list[Model] = [
 ]
 
 # How hard a model can be asked to think. Claude takes these through the API (``output_config.effort``) and through
-# Claude Code (``--effort``); an OpenAI-compatible model that reasons takes ``reasoning_effort``. Codex lists its
-# own per model, and Cursor's are separate models already, so neither is set here.
+# Claude Code (``--effort``); an OpenAI-compatible model that reasons takes ``reasoning_effort``. Codex and
+# Antigravity list their own per model, and Cursor's are separate models already, so neither is set here.
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 for _m in CATALOGUE:
     if _m.provider in ("anthropic", "claude-code"):

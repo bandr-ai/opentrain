@@ -6,6 +6,11 @@ says so here.
 
 ## [Unreleased]
 
+### Gemini, through Antigravity
+- The agent runs on Google's Antigravity command-line agent, under your own Google login: install it, run `agy login`,
+  then pick a Gemini model your plan includes (Neon, Carbon, Helium, Hydrogen) in a chat, with an effort level. It has
+  little room for tools: most of those from your own MCP servers may be left out, and the agent says which.
+
 ## [0.4.1] - 2026-12-31
 
 ### Windows

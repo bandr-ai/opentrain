@@ -111,7 +111,7 @@ def test_a_full_search_reaches_the_agent_whole():
                                    for i in range(10)]
     out = R.search(list("abcd"), sources=list(R.PRACTICE), limit=10, fetch={s: rows(s) for s in R.PRACTICE})
     fake = K.Tool("t", "", K.schema(), lambda ctx: out, permission=lambda a: [], max_output=search.max_output)
-    text = asyncio.run(K.run(fake, types.SimpleNamespace(loop=None), {})).output
+    text = asyncio.run(K.run(fake, types.SimpleNamespace(loop=None, result_bytes=None), {})).output
     assert len(text) > K.MAX_OUTPUT and json.loads(text)["more_leads"] == out["more_leads"]
 
 

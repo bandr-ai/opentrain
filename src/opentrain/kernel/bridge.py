@@ -1,4 +1,4 @@
-"""The MCP bridge: serves a session's OpenTrain tools to an agent provider (Claude Code, Codex).
+"""The MCP bridge: serves a session's OpenTrain tools to an agent provider (Claude Code, Codex, Cursor, Antigravity).
 
 Started by the provider as ``python -m opentrain.kernel.bridge`` with the server url, password,
 session and directory in its environment. ``tools/list`` asks the server which tools the
@@ -53,6 +53,58 @@ def operations(spec: dict[str, Any]) -> list[str]:
     acts = VERBS[name][1]
     shown = ((spec.get("schema") or {}).get("properties") or {}).get("action", {}).get("enum") or list(acts)
     return [acts.get(a, f"{name}_{a}") for a in shown if a != HELP]
+
+
+def accepted(schema: Any) -> Any:
+    """``schema`` as Google's API takes it: one list that does not say what it holds, or one empty ``enum`` choice, in any
+    tool (a person's own MCP server's too) and it refuses every request of the chat."""
+    if not isinstance(schema, dict):
+        return schema
+    out = dict(schema)
+    for k, v in schema.items():
+        if k in ("properties", "$defs", "definitions") and isinstance(v, dict):
+            out[k] = {name: accepted(s) for name, s in v.items()}
+        elif k in ("anyOf", "oneOf", "allOf", "prefixItems") and isinstance(v, list):
+            out[k] = [accepted(s) for s in v]
+        elif k in ("items", "additionalProperties"):
+            out[k] = accepted(v)
+    if out.get("type") == "array" and "items" not in out:
+        out["items"] = {}
+    if isinstance(out.get("enum"), list) and "" in out["enum"]:
+        out["enum"] = [x for x in out["enum"] if x != ""]
+        if not out["enum"]:
+            del out["enum"]
+    return out
+
+
+def within(specs: list[dict[str, Any]], most: int) -> tuple[list[dict[str, Any]], list[str]]:
+    """``specs`` in at most ``most`` bytes, for an engine that drops the tools it has no room for without a word: (the
+    tools to list, the names of those left out). What a verb's arguments mean goes first, from the verb where that is
+    longest: its ``help`` says the same. Then the largest tools of the person's own MCP servers, never one of OpenTrain's. Each
+    schema is as Google's API takes it (``accepted``)."""
+    from opentrain.ot import VERBS
+
+    def size(t: dict[str, Any]) -> int:
+        return len(json.dumps([t["name"], t["description"], t["schema"]], separators=(",", ":"), ensure_ascii=False)
+                   .encode(errors="surrogatepass")) + 50  # a line of the engine's own about each
+
+    def plain(t: dict[str, Any]) -> dict[str, Any]:
+        props = {k: {a: b for a, b in v.items() if a != "description"} for k, v in t["schema"]["properties"].items()}
+        props["action"]["description"] = "which action; `help`, with one as its `topic`, says what each argument means"
+        return {**t, "schema": {**t["schema"], "properties": props}}
+
+    specs = [{**t, "schema": accepted(t["schema"])} for t in specs]
+    out = {t["name"]: t for t in specs}
+    for t in sorted((t for t in specs if t["name"] in VERBS), key=lambda t: size(plain(t)) - size(t)):
+        if sum(map(size, out.values())) <= most:
+            break
+        out[t["name"]] = plain(t)
+    left = []
+    for t in sorted((t for t in specs if t.get("group") == "mcp"), key=size, reverse=True):
+        if sum(map(size, out.values())) <= most:
+            break
+        left.append(out.pop(t["name"])["name"])
+    return list(out.values()), left
 
 
 def labels(spec: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -143,6 +195,8 @@ class Bridge:
 
     def tools(self) -> list[dict[str, Any]]:
         specs = self.client.get("/api/outside/tools" if self.outside else f"/api/session/{self.session}/tools")
+        if room := int(os.environ.get("OPENTRAIN_TOOLS_ROOM") or 0):
+            specs = within(specs, room)[0]
         out = []
         for t in specs:
             annotations, meta = labels(t) if self.outside else (side_by_side(t, os.environ.get("OPENTRAIN_ENGINE", "")), {})

@@ -12,7 +12,7 @@
 Give it a goal. OpenTrain reads the research, finds or makes the data, builds the test, picks the model and the method,<br>
 trains it, and serves the version that wins. You watch it all live, and change its mind whenever you want.
 
-**Runs on the Claude, ChatGPT or Cursor subscription you already pay for. Trains on your laptop or your own GPU account.**
+**Runs on the Claude, ChatGPT, Cursor or Google AI subscription you already pay for. Trains on your laptop or your own GPU account.**
 
 ```bash
 uvx opentrain-cli web
@@ -49,6 +49,7 @@ to build the data, someone to run the GPUs, someone to say whether it really got
 <a href="https://claude.com/claude-code"><kbd>Claude Code</kbd></a>
 <a href="https://github.com/openai/codex"><kbd>Codex</kbd></a>
 <a href="https://cursor.com/docs/cli/install"><kbd>Cursor</kbd></a>
+<a href="https://antigravity.google"><kbd>Antigravity</kbd></a>
 <a href="https://ollama.com"><kbd>Ollama</kbd></a>
 <a href="https://lmstudio.ai"><kbd>LM Studio</kbd></a>
 <kbd>+ an API key, or any OpenAI-compatible server</kbd>
@@ -126,6 +127,7 @@ here is my data: tickets.csv, find the cheapest model that handles it
 | **Claude subscription** | [Claude Code](https://claude.com/claude-code): run `claude` once and sign in | Your plan's usage limits |
 | **ChatGPT subscription** | [Codex](https://github.com/openai/codex): run `codex login`, then pick a Codex model in the chat | Your plan's usage limits |
 | **Cursor subscription** | Cursor's command-line agent, signed in, then pick a Cursor model in the chat | Your plan's usage limits |
+| **Google AI subscription** | [Antigravity's command-line agent](https://antigravity.google): run `agy login`, then pick an Antigravity model in the chat: the Gemini models your plan includes (Neon, Carbon, Helium, Hydrogen) | Your plan's usage limits |
 | **API key** | Anthropic, OpenAI, OpenRouter, Together, Groq or Fireworks, in Settings | Per token |
 | **Local model** | Any OpenAI-compatible server, in Settings | Nothing |
 

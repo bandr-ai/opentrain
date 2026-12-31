@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -218,6 +217,7 @@ PURPOSE = {
     "claude-code": ("agent", "Runs the agent in your chats and solves training tasks, on your Claude plan."),
     "codex": ("agent", "The same, on your ChatGPT plan: pick a codex model in a chat."),
     "cursor": ("agent", "The same, on your Cursor plan: pick a cursor model in a chat."),
+    "antigravity": ("agent", "Runs the agent in your chats, on your Google plan: pick an antigravity model in a chat."),
     "modal": ("compute", "GPUs on your Modal account: serves the model, trains it, scores it."),
     "runpod": ("compute", "GPU pods on your RunPod account, for the same runs."),
     "tinker": ("compute", "Managed training on Thinking Machines' service."),
@@ -238,29 +238,16 @@ PURPOSE = {
 
 
 def listing() -> list[dict[str, Any]]:
-    from opentrain.kernel.engines.codex import codex_path, signed_in
-    from opentrain.kernel.engines.cursor import cursor_path
-    from opentrain.kernel.engines.cursor import signed_in as cursor_login
+    from opentrain.kernel.engines.agents import AGENTS
 
-    out = [status(i) for i in INTEGRATIONS]
-    claude = shutil.which("claude")
-    codex, codex_login = codex_path(), signed_in()
-    cursor, cursor_how = cursor_path(), cursor_login()
-    out[:0] = [
-        {"id": "claude-code", "name": "Claude Code", "kind": "provider", "env": None,
-         "url": "https://claude.com/claude-code", "connected": bool(claude), "via": claude, "hint": None,
-         "how": None if claude else "Install Claude Code, then run `claude` once in a terminal to sign in."},
-        {"id": "codex", "name": "Codex", "kind": "provider", "env": None, "url": "https://developers.openai.com/codex",
-         "connected": bool(codex and codex_login), "via": f"signed in with {codex_login}" if codex and codex_login
-         else None, "hint": None,
-         "how": None if codex and codex_login else "Install Codex, then run `codex login` in a terminal." if not codex
-         else "Run `codex login` in a terminal to sign in."},
-        {"id": "cursor", "name": "Cursor", "kind": "provider", "env": None, "url": "https://cursor.com/cli",
-         "connected": bool(cursor and cursor_how), "via": f"signed in with {cursor_how}" if cursor and cursor_how
-         else None, "hint": None,
-         "how": None if cursor and cursor_how else "Install the Cursor CLI (curl https://cursor.com/install -fsS | bash), "
-         "then run `cursor-agent login`." if not cursor else "Run `cursor-agent login` in a terminal to sign in."},
-    ]
+    out = []
+    for a in AGENTS.values():
+        exe, mode = a.binary(), a.signed_in() if a.signed_in else None
+        ok = bool(exe) and (mode is not None or a.signed_in is None)
+        out.append({"id": a.id, "name": a.name.split(" (")[0], "kind": "provider", "env": None, "url": a.url,
+                    "connected": ok, "via": None if not ok else f"signed in with {mode}" if mode else exe, "hint": None,
+                    "how": None if ok else a.login if exe else a.install})
+    out += [status(i) for i in INTEGRATIONS]
     for row in out:
         row["group"], row["what"] = PURPOSE.get(row["id"], ("models" if row["kind"] == "provider" else "compute", ""))
     return out

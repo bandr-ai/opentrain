@@ -48,7 +48,7 @@ from opentrain.kernel import idle as idle_limit
 from opentrain.kernel import llm, procs
 from opentrain.kernel.context import system_prompt
 from opentrain.kernel.loop_guard import LoopGuard
-from opentrain.kernel.tool import ToolContext, ToolError, ToolResult, run
+from opentrain.kernel.tool import ToolContext, ToolError, ToolResult, fit, run
 from opentrain.kernel.turn_state import pin, turn_state
 from opentrain.ot import speak
 
@@ -105,6 +105,7 @@ class Turn:
     withdrawn: set = field(default_factory=set)  # those cancelled because the turn ended
     interjected: Any = None  # an asyncio.Event set when the person writes while a tool call runs
     walls: set = field(default_factory=set)  # kinds of wall (``walls.wall``) whose routes this turn was given
+    result_bytes: int | None = None  # the most bytes of a call's result its engine passes on (``ToolContext``)
 
 
 # outside agents get no system reminders: tell them to check instead of waiting for one
@@ -1683,7 +1684,7 @@ class Runner:
         agent = agents.get(session.get("agent"))
         ref = self.resolve_model(session, agent)
         provider = get_provider(ref)
-        turn = Turn(sid)
+        turn = Turn(sid, result_bytes=getattr(provider, "result_bytes", None))
         self.turns[sid] = turn
         if getattr(provider, "kind", "step") == "agent":
             try:
@@ -1983,7 +1984,7 @@ class Runner:
     async def _call(self, turn: Turn, agent: Any, name: str, args: dict[str, Any], call_id: str,
                     part: dict[str, Any], error: str | None, begin: Callable[[], None] | None) -> ToolResult:
         ctx = ToolContext(self.project, turn.session_id, turn.message_id or "", call_id, agent, part_id=part["id"],
-                          loop=asyncio.get_running_loop())
+                          loop=asyncio.get_running_loop(), result_bytes=turn.result_bytes)
         if turn.guard.root is None:
             turn.guard.root = getattr(self.project, "directory", None)
         refused = turn.guard.refusal(name, args)
@@ -2121,8 +2122,15 @@ class Runner:
         made again through the bridge runs once (``Repeats``, ``repeat_id``)."""
         op, op_args = self._resolve(name, args)[:2]
         key = Repeats.key(sid, op, op_args, repeat_id)
-        return await self.repeats.once(key, lambda: self._external_tool_call(sid, name, args, call_id, key),
-                                       Repeats.key(sid, op, op_args, ""))
+        res = await self.repeats.once(key, lambda: self._external_tool_call(sid, name, args, call_id, key),
+                                      Repeats.key(sid, op, op_args, ""))
+        turn = self.turns.get(sid)
+        if turn is None or turn.result_bytes is None:
+            return res
+        # an error, or more news than the room ``run`` left for it, can still be over what the engine passes on
+        ctx = ToolContext(self.project, sid, turn.message_id or "", call_id,
+                          self.project.services["agents"].get(self.project.session(sid).get("agent")))
+        return ToolResult(fit(ctx, res.output, turn.result_bytes, f"{call_id}-told"), res.title, res.metadata)
 
     async def _external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str,
                                   key: str | None) -> ToolResult:
