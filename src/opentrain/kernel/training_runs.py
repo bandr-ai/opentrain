@@ -189,9 +189,10 @@ def group(jobs: list[dict[str, Any]], versions: list[dict[str, Any]] | None = No
             of_run[j["id"]] = run
             given.setdefault(run, _read(j))
             f = _folder(j)
-            # a file in the folder another training was given is that one's, whatever else ran where it changed
+            # a file in the folder another training was given is that one's, whatever else ran where it changed, until a
+            # training that was given none writes it again after that one ended
             wrote.update({p: j for p in files[j["id"]] if p not in wrote or (f and _inside(p, f))
-                          or not ((g := _folder(wrote[p])) and _inside(p, g))})
+                          or not ((g := _folder(wrote[p])) and _inside(p, g)) or not (f or _overlap(wrote[p], j))})
             if f:
                 folders[f] = run
                 if not _listed(j, f):
@@ -202,16 +203,22 @@ def group(jobs: list[dict[str, Any]], versions: list[dict[str, Any]] | None = No
                         d = d.rpartition("/")[0]
 
     def writer(p: str) -> str | None:
-        """The run that wrote a file. One that changed outside its folder while another job, whose record has it too, ran
-        beside it: nothing says which of them wrote it."""
+        """The run that wrote a file. One that changed outside its folder while other jobs, whose records have it too, ran
+        beside it is the training's that was given no folder, when there is one such: a job's record has all that changed
+        where it ran. Otherwise nothing says which of them wrote it."""
         k = wrote.get(p)
         if k is None:
             return None
-        if not ((f := _folder(k)) and _inside(p, f)) and any(
-                p in files[o["id"]] and o["id"] != k["id"] and k["id"] != o.get("under") and o["id"] != k.get("under")
-                and of_run.get(o["id"]) != of_run[k["id"]] and _overlap(o, k) for o in jobs):
+        if (f := _folder(k)) and _inside(p, f):
+            return of_run[k["id"]]
+        beside = [o for o in jobs if p in files[o["id"]] and o["id"] != k["id"] and k["id"] != o.get("under")
+                  and o["id"] != k.get("under") and of_run.get(o["id"]) != of_run[k["id"]] and _overlap(o, k)]
+        if not beside:
+            return of_run[k["id"]]
+        if any((f := _folder(o)) and _inside(p, f) for o in beside):
             return None
-        return of_run[k["id"]]
+        free = {of_run.get(o["id"]) for o in (k, *beside) if trains(o) and not _folder(o)}
+        return free.pop() if len(free) == 1 else None
 
     def may_have_saved(p: str) -> str | None:
         """The run that saves in the folder ``p`` is in, when its record cannot say whether it wrote ``p``."""

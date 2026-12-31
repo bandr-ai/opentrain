@@ -304,6 +304,38 @@ def test_a_file_is_the_runs_that_wrote_it_when_jobs_ran_side_by_side(project):
     assert rows["id"] in json.dumps(tr.runs(project)["other"])
 
 
+def _ran(start, end):
+    return {"time": {"created": start, "started": start, "ended": end}}
+
+
+def test_a_training_given_no_folder_keeps_its_saves_whatever_ran_beside_it(project):
+    """A sleep or a row count beside it has its files on record too; only a second such training leaves it open whose they are."""
+    cwd = project.directory
+    here = {"workdir": str(cwd), "wrote": {"places": [_place(cwd, "ckpt/final.pt")]}}
+    a = job(project, "command", method="sft", **here, **_ran(10.0, 50.0))
+    slept = job(project, "command", command="sleep 40", **here, **_ran(20.0, 60.0))
+    foldered = job(project, "command", method="sft", output_dir="exp2", **here, **_ran(30.0, 60.0))
+    score = job(project, "command", command="python score.py", **_reads(cwd / "ckpt" / "final.pt"), **_ran(70.0, 71.0))
+    on = job(project, "command", method="sft", workdir=str(cwd), **_reads(cwd / "ckpt" / "final.pt"), **_ran(80.0, 90.0))
+    assert shape(project) == [[a["id"], score["id"]], [foldered["id"]], [on["id"]]]
+    got = tr.runs(project)
+    assert {r["main_job"]: r["parent"] for r in got["runs"]}[on["id"]] == next(
+        r["id"] for r in got["runs"] if r["main_job"] == a["id"])
+    assert [o["id"] for o in got["other"]] == [slept["id"]]
+
+    job(project, "command", method="sft", **here, **_ran(12.0, 50.0))
+    assert score["id"] in json.dumps(tr.runs(project)["other"])
+
+
+def test_a_file_written_again_by_a_later_training_is_the_later_ones(project):
+    cwd = project.directory
+    here = {"workdir": str(cwd), "wrote": {"places": [_place(cwd, "out/final.pt")]}}
+    a = job(project, "command", method="sft", output_dir="out", **here, **_ran(10.0, 20.0))
+    b = job(project, "command", method="sft", **here, **_ran(30.0, 40.0))
+    score = job(project, "command", command="python score.py", **_reads(cwd / "out" / "final.pt"), **_ran(50.0, 51.0))
+    assert shape(project) == [[a["id"]], [b["id"], score["id"]]]
+
+
 def test_a_second_training_into_the_same_folder_did_not_come_from_the_first(project):
     cwd = str(project.directory)
     for _ in range(2):
