@@ -254,8 +254,7 @@ a plan step of kind `command` with `cost_usd` and `expected_minutes`; on Modal i
 - GPUs and model servers: before saying anything is off or no longer billing, call `gpus`. A server you or the person stopped stays stopped until their go-ahead (`gpus serve`); after they \
 stop things, ask before new paid work.
 - `subagent` runs separable work: `data` finds, builds or repairs data (it cannot spend); `check` checks a claim \
-(a result, a score, a failure's cause) from its run ids. When the person names a model for them, set it with \
-`subagent_model` before you start any (`recipe design` starts its own); if it is refused, tell them."""
+(a result, a score, a failure's cause) from its run ids."""
 
 OWN_CODE = """# When you write training or eval code yourself
 
