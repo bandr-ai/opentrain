@@ -51,8 +51,11 @@ elif cmd == "new":
         print(f"[colab] Backend rejected accelerator '{{opt['--gpu']}}'. You may not have quota or entitlement for this "
               "accelerator on your account. Try a different one (e.g. --gpu T4) or omit --gpu/--tpu for a CPU runtime.",
               file=sys.stderr); sys.exit(1)
-    lost = once("lost new")
+    slow = once("slow new")
+    lost = slow or once("lost new")
     have["?" if lost else name] = {{"endpoint": "gpu-t4-s-abc", "gpu": "T4", "rate": 2.0}}; save()
+    if slow:
+        import time; time.sleep(60)
     if lost:
         print("[colab] Allocation request for T4 timed out. Run `colab sessions` to check if an assignment succeeded on "
               "the server, or set COLAB_CLI_REQUEST_TIMEOUT to allow a longer wait.", file=sys.stderr); sys.exit(1)
@@ -230,6 +233,25 @@ def test_a_start_colab_did_not_confirm_is_said_and_never_called_released(account
     (account / "sessions.json").write_text("{}")  # the person stopped it
     gpus.reconcile()
     assert not gpus.registry() and store.load(j["job_id"])["release"]["state"] == "released"
+
+
+def test_a_worker_stopped_while_colab_answers_says_what_may_be_left(account, tmp_path):
+    import signal
+    import subprocess
+
+    (account / "fault").write_text("slow new")
+    store, j = job(tmp_path)
+    w = subprocess.Popen([sys.executable, "-m", "opentrain.recipes.backends.colab_backend", str(store.path(j["job_id"]))],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    end = time.time() + 40
+    while not open_sessions(account) and time.time() < end:
+        time.sleep(0.05)
+    assert list(open_sessions(account)) == ["?"]  # Google opened it; the worker has not heard
+    w.send_signal(signal.SIGTERM)
+    assert w.wait(40) == 143
+    got = store.load(j["job_id"])
+    assert got["state"] == "cancelled" and got["release"]["state"] == "failed"
+    assert "colab stop -s gpu-t4-s-abc" in got["release"]["evidence"] and gpus.registry()
 
 
 def test_a_session_the_command_line_forgot_is_reached_again(account, tmp_path, monkeypatch):
