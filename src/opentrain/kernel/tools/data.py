@@ -67,9 +67,21 @@ def _engine_model(ctx: ToolContext) -> str:
 
 # ---------------------------------------------------------------------- what a job costs, and its plan step
 
-FREE_LOCAL = ("scripted", "fake", "ollama", "lmstudio")
+FREE_LOCAL = ("scripted", "fake", "local", "ollama", "lmstudio")
 """Providers that cost no dollars besides the agent logins (``engines.agents.AGENTS``, on plan limits): local
-servers and tests."""
+servers and tests. ``vllm`` joins them when its address is this machine (``_served_here``)."""
+
+
+def _served_here(provider: str) -> bool:
+    """A ``vllm`` server on this machine: it answers for nothing. One at another address may bill for its GPU."""
+    from urllib.parse import urlsplit
+
+    from opentrain.kernel.engines import OPENAI_COMPATIBLE, custom_providers
+
+    if provider != "vllm":
+        return False
+    url = (custom_providers().get(provider) or {}).get("base_url") or OPENAI_COMPATIBLE[provider][2]
+    return urlsplit(url).hostname in ("127.0.0.1", "localhost", "::1")
 
 
 def usd_estimate(state: Path, target: str, rows: int, max_tokens: int = 2048, prompt_tokens: int = 800,
@@ -98,7 +110,7 @@ def usd_estimate(state: Path, target: str, rows: int, max_tokens: int = 2048, pr
     from opentrain.kernel.engines.agents import AGENTS
 
     provider, _, mid = (target or "").partition("/")
-    if provider in AGENTS or provider in FREE_LOCAL:
+    if provider in AGENTS or provider in FREE_LOCAL or _served_here(provider):
         return 0.0
     if provider in ("modal", "runpod", "tinker"):
         return _hosted_usd(provider, mid, rows, max_tokens, prompt_tokens, gpus)
@@ -2959,7 +2971,8 @@ def tools() -> list[Tool]:
           "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing. "
           "An open model on Modal (modal/<id>, a version trained there or registered with ship register) answers "
           "every row in one batch on a Modal GPU (vLLM loaded once); batched=false sends rows to its server one "
-          "request each instead. A server that stops answering fails the run at k/n rows instead of hanging. "
+          "request each instead. local/<hugging face id> is the untrained model on this machine; its server, and that of a "
+          "version trained here, starts for the eval and stops after it. A server that stops answering fails the run at k/n rows instead of hanging. "
           "On a frozen test (`eval freeze`): split=practice (the default) returns each row's score and answer; "
           "split=final scores your pick (model, more in picks) and the base once, and that is the reported result. "
           "A model OpenTrain does not answer: predictions= a JSONL of {id, answer} (any JSON answer; a missing row "

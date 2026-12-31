@@ -342,7 +342,7 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
     from opentrain.kernel.readiness import assess
     from opentrain.kernel.store import lock_for
 
-    readiness = assess(project, clean)  # may look at this machine: before the lock
+    readiness = assess(project, clean, root)  # may look at this machine: before the lock
     with lock_for(f"plan:{root}"):
         old = _record(project, sid)
         # a step keeps the job it stands on only when that is running or succeeded: a cancelled or failed run is history,
@@ -673,7 +673,7 @@ def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "pe
     from opentrain.kernel.store import lock_for
 
     # checked again: the machine may have changed since the plan was made (Docker closed, a key added)
-    readiness = assess(project, [s for s in rec["steps"] if s["id"] not in skip])
+    readiness = assess(project, [s for s in rec["steps"] if s["id"] not in skip], sid)
     with lock_for(f"plan:{root_session(project, sid)}"):
         rec = _record(project, sid) or rec  # a job may have joined it meanwhile
         if revision is not None and revision != rec.get("revision", 1):

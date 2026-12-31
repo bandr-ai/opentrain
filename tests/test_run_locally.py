@@ -624,3 +624,88 @@ def test_a_record_whose_server_is_gone_is_not_an_endpoint(project, monkeypatch):
     assert serving._endpoint_for(reg.get(v.version)).base_url == "http://127.0.0.1:8400/v1"
     monkeypatch.setattr(backends, "pid_alive", lambda pid: False)
     assert serving._endpoint_for(reg.get(v.version)).model != "m"  # the record is not used
+
+
+# ------------------------------------------------------------------------------- the server an eval needs
+
+
+@pytest.fixture
+def servers(monkeypatch):
+    """Servers start and stop without a model: every start and stop, in order."""
+    did = []
+
+    def fake_run(state, version, port):
+        did.append(f"start {version}")
+        rec = {"base_url": f"http://127.0.0.1:{port}/v1", "model": "m", "pid": os.getpid()}
+        Registry(state).update(version, serving={"local": rec})
+        return rec
+
+    def fake_stop(state, version):
+        did.append(f"stop {version}")
+        Registry(state).update(version, serving={})
+        return True
+
+    monkeypatch.setattr(local, "run", fake_run)
+    monkeypatch.setattr(local, "stop", fake_stop)
+    monkeypatch.setattr(local, "_serve_base", lambda state, base, thinking, cancelled: did.append(f"start {base}") or {
+        "base_url": "http://127.0.0.1:9/v1", "stop": lambda: did.append(f"stop {base}")})
+    return did
+
+
+def test_an_eval_starts_the_server_of_a_version_trained_here_and_stops_it(project, servers):
+    v = Registry(project).add(run_id=None, base_model="Qwen/Qwen3.5-0.8B", backend="local", checkpoint="/tmp/ad").version
+    with local.scoring(project, v):
+        with local.scoring(project, v):  # a second eval of it at the same time: one server
+            assert servers == [f"start {v}"]
+        assert servers == [f"start {v}"]  # still up for the first
+    assert servers == [f"start {v}", f"stop {v}"]
+
+
+def test_a_server_the_person_started_is_left_up(project, servers):
+    v = Registry(project).add(run_id=None, base_model="Qwen/Qwen3.5-0.8B", backend="local", checkpoint="/tmp/ad").version
+    local.run(project, v, port=8400)
+    with local.scoring(project, v):
+        pass
+    assert servers == [f"start {v}"]
+
+
+def test_only_models_of_this_machine_get_a_server(project, servers):
+    for target in ("modal/Qwen/Qwen3.5-0.8B", "claude-code/haiku", "v1", "v99"):  # v1: trained on Modal
+        with local.scoring(project, target):
+            pass
+    assert servers == []
+
+
+def test_an_untrained_model_here_answers_only_while_it_is_scored(project, servers, monkeypatch):
+    from opentrain.kernel import complete
+    from opentrain.kernel.tools.data import usd_estimate
+
+    asked = []
+    monkeypatch.setattr(complete, "_openai", lambda ep, *a, **k: asked.append((ep.base_url, ep.model)))
+    target, ask = "local/Qwen/Qwen3.5-0.8B", [{"role": "user", "content": "hi"}]
+    with local.scoring(project, target):
+        complete.complete(target, ask, state=project)
+    assert asked == [("http://127.0.0.1:9/v1", "Qwen/Qwen3.5-0.8B")]
+    assert servers == ["start Qwen/Qwen3.5-0.8B", "stop Qwen/Qwen3.5-0.8B"]
+    with pytest.raises(complete.CompletionError, match="run an eval of it"):
+        complete.complete(target, ask, state=project)
+    assert usd_estimate(project, target, 100) == 0.0
+
+
+def test_stopping_a_server_this_process_started_leaves_nothing_behind():
+    import subprocess
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    assert local._kill_group(proc.pid)  # its exit is not collected yet: macOS then refuses the next signal
+    assert proc.wait(timeout=5) != 0
+
+
+def test_an_mlx_server_is_asked_no_more_at_once_than_it_queues(project, monkeypatch):
+    from opentrain.evals import datasets
+
+    monkeypatch.delenv("OPENTRAIN_EVAL_CONCURRENCY", raising=False)
+    v = Registry(project).add(run_id=None, base_model="Qwen/Qwen3.5-0.8B", backend="local", checkpoint="/tmp/ad").version
+    monkeypatch.setattr(local, "default_runtime", lambda: "mlx")
+    assert {datasets.concurrency(t, project) for t in ("local/Qwen/Qwen3.5-0.8B", v)} == {4}
+    monkeypatch.setattr(local, "default_runtime", lambda: "vllm")
+    assert datasets.concurrency(v, project) == datasets.DEFAULT_CONCURRENCY
