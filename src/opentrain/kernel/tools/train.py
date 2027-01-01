@@ -375,7 +375,7 @@ async def plan_limit(ctx: ToolContext, usd: float | None = None, quote: str = ""
     run_id = _server(ctx).run.run_id
     state = ctx.project.state
     cur = limit(state, run_id)
-    spent = chat_summary(ctx.project, ctx.session_id)["total_usd"]
+    spent = chat_summary(ctx.project, ctx.session_id)["spent_usd"]
     if cur is None and usd is None:
         return {"limit_usd": None, "spent_usd": spent, "note": "No limit set."}
     if not (usd is not None and (cur is None or float(usd) <= cur)):
@@ -2073,7 +2073,7 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     ok, why = backend.available()
     out: dict[str, Any] = {"trainer": tf.trainer, "base_model": tf.base_model, "examples": examples,
                            "max_tokens": cap, "backend_available": ok, "backend_detail": why,
-                           "chat_spend_usd": chat_summary(ctx.project, ctx.session_id)["total_usd"],
+                           "chat_spend_usd": chat_summary(ctx.project, ctx.session_id)["spent_usd"],
                            "uploads": f"{examples} redacted training examples" if tf.trainer not in ("local", "fake")
                            else "nothing (trains on this machine)"}
     if examples and (method or "sft") == "sft" and tf.trainer != "fake" and (facts := data_check(data)):

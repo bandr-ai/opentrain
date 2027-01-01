@@ -84,13 +84,18 @@ class Ledger:
         work by how its figure is known (``cost``): ``billed`` (the provider's bill), ``measured`` (OpenTrain's meter
         of its containers, or the cost the work reported itself), ``accrued`` (its run time at its rate, not yet
         billed) and ``quote`` (a quote with no rate to measure it by), in one read (or of ``states``, read already)."""
-        zero = {"committed": 0.0, "reserved": 0.0, "billed": 0.0, "measured": 0.0, "accrued": 0.0, "quote": 0.0}
+        zero = dict.fromkeys(("committed", "reserved", "remaining", "unmetered", *HOW), 0.0)
         out = {k: dict(zero) for k in (GPU, API)}
         for st in (self._states(run_id) if states is None else states).values():
             t = out.setdefault(st["kind"], dict(zero))
             t["committed"] += st["amount"]
             if st["open"]:
                 t["reserved"] += st["amount"]
+                if "so_far" in st:
+                    # amount is already max(quote, reading): an overrun never creates a negative forecast.
+                    t["remaining"] += st["amount"] - st["so_far"]
+                else:
+                    t["unmetered"] += st["amount"]  # no reading yet; neither spent nor known remaining
             else:
                 t[_SAID.get(st.get("how"), "measured")] += st["amount"]
         return {k: {n: round(v, 6) for n, v in t.items()} for k, t in out.items()}
@@ -158,7 +163,7 @@ class Ledger:
         return rid, left
 
     def _spent(self, run_id: str, so_far: bool = False) -> float:
-        """What a chat has spent, for its limit: the very total the person is shown (``chat_summary``). ``so_far``: work
+        """What is committed for a chat's limit, not the user-facing spend figure. ``so_far``: work
         still running that says what it costs counts at that, also below its estimate."""
         states = self._states(run_id)
         if so_far:
@@ -397,17 +402,25 @@ HOW = ("billed", "measured", "accrued", "quote")
 
 def summary(state: Path, run_id: str | None) -> dict[str, float]:
     """What a chat (``run_id``) or, with None, the whole project has spent: GPU and API dollars and ``total``
-    (settled plus running work), ``running`` (work not yet settled, at its estimate or, once that is more, at what it has cost;
+    (settled plus running work). ``spent_usd`` counts settled figures plus open live readings;
+    ``remaining_usd`` is the uncovered portion of open quotes with a reading, while ``unmetered_usd``
+    holds quotes without any reading. ``running`` (work not yet settled, at its estimate or, once that is more, at what it has cost;
     ``running_api``: of it, API), and finished work as ``billed``, ``measured``, ``accrued`` and ``quote`` (``Ledger.totals``)."""
     return _figures(Ledger(state).totals(run_id))
 
 
-_NOTHING = {k: dict.fromkeys(("committed", "reserved", *HOW), 0.0) for k in (GPU, API)}
+_NOTHING = {k: dict.fromkeys(("committed", "reserved", "remaining", "unmetered", *HOW), 0.0) for k in (GPU, API)}
 
 
 def _figures(t: dict[str, dict[str, float]]) -> dict[str, float]:
     gpu, api = t[GPU]["committed"], t[API]["committed"]
-    return {"gpu_usd": round(gpu, 4), "api_usd": round(api, 4), "total_usd": round(gpu + api, 4),
+    # Keep committed totals for budget admission; public spend uses only recorded work.
+    gpu_spent = gpu - t[GPU]["remaining"] - t[GPU]["unmetered"]
+    api_spent = api - t[API]["remaining"] - t[API]["unmetered"]
+    return {"spent_usd": round(gpu_spent + api_spent, 4), "spent_gpu_usd": round(gpu_spent, 4),
+            "spent_api_usd": round(api_spent, 4), "remaining_usd": round(t[GPU]["remaining"] + t[API]["remaining"], 4),
+            "unmetered_usd": round(t[GPU]["unmetered"] + t[API]["unmetered"], 4),
+            "gpu_usd": round(gpu, 4), "api_usd": round(api, 4), "total_usd": round(gpu + api, 4),
             "running_usd": round(t[GPU]["reserved"] + t[API]["reserved"], 4),
             "running_api_usd": round(t[API]["reserved"], 4),
             **{f"{h}_usd": round(t[GPU][h] + t[API][h], 4) for h in HOW}}
@@ -446,12 +459,23 @@ def _jobs_under(state: Path, run_id: str) -> list[dict[str, Any]]:
 
 def chat_summary(project: Any, session_id: str | None) -> dict[str, float]:
     """``summary`` for one chat, with what its jobs cost that its entries do not hold (``_chat_figures``); zeros before
-    anything cost. The person's limit counts the same total."""
+    anything cost. The limit uses total commitments rather than just what has been observed."""
     if not session_id:
         return _figures(_NOTHING)
     ledger, run_id = Ledger(project.state), chat_run_id(project, session_id)
     states = ledger._states(run_id) if run_id else {}  # one read: a bill that lands meanwhile is in all of it or in none
-    return _chat_figures(ledger, states, _jobs(project.store, session_id))
+    jobs = _jobs(project.store, session_id)
+    # JobContext.cost saves the job before the ledger reading. Use a newer observed figure on that
+    # job's own open hold for display; do not count parent/child rollups or a quote as a reading.
+    from opentrain.kernel.training_runs import own_cost
+
+    for j in jobs:
+        st = states.get(j.get("reservation") or j.get("holds"))
+        if st and st["open"] and (j.get("cost_source") in (METERED, BILLED, "modal", "runpod") or j.get("own_usd")):
+            usd = own_cost(j, jobs)
+            if usd > (st.get("so_far") or 0):
+                st.update(so_far=usd, amount=max(st["amount"], usd))
+    return _chat_figures(ledger, states, jobs)
 
 
 def _chat_figures(ledger: Ledger, states: dict[str, dict], jobs: list[dict[str, Any]]) -> dict[str, float]:
@@ -467,7 +491,7 @@ def _chat_figures(ledger: Ledger, states: dict[str, dict], jobs: list[dict[str, 
             held[who] = held.get(who, 0.0) + st["amount"]
 
     def add(usd: float, said: str) -> None:
-        for k in ("gpu_usd", "total_usd", said):
+        for k in ("gpu_usd", "total_usd", "spent_gpu_usd", "spent_usd", said):
             out[k] = round(out[k] + usd, 4)
 
     for j in jobs:
@@ -480,6 +504,11 @@ def _chat_figures(ledger: Ledger, states: dict[str, dict], jobs: list[dict[str, 
     # a GPU provider's bill is held to the GPU entries alone, so what an API cost never hides what is missing
     if (short := max(sum(c for c, _ in own) - out["total_usd"], sum(c for c, gpu in own if gpu) - out["gpu_usd"])) > 0.00005:
         add(short, "billed_usd")
+    # A separate run's reservation can mask a known bill in the committed total, but never in the
+    # observed GPU figure. This floor changes only the display, not reservations or limit admission.
+    if (short := sum(c for c, gpu in own if gpu) - out["spent_gpu_usd"]) > 0.00005:
+        out["spent_gpu_usd"] = round(out["spent_gpu_usd"] + short, 4)
+        out["spent_usd"] = round(out["spent_usd"] + short, 4)
     return out
 
 
@@ -498,8 +527,12 @@ def work_line(s: dict[str, float], head: str) -> str:
            f"${s['billed_usd']:.2f}, measured ${s['measured_usd']:.2f}, accrued (not yet billed) ${s['accrued_usd']:.2f}")
     if s.get("quote_usd"):
         out += f", held at a quote with no rate to measure it by ${s['quote_usd']:.2f}"
-    if open_usd:
-        out += f"; ${open_usd:.2f} more is work not settled yet, at its estimate or what it has cost so far"
+    if round(s["spent_usd"] - gpu - api, 4):
+        out += f"; including current job readings, ${s['spent_usd']:.2f} spent so far"
+    if s["remaining_usd"]:
+        out += f"; about ${s['remaining_usd']:.2f} more to finish work with a live reading"
+    if s["unmetered_usd"]:
+        out += f"; ${s['unmetered_usd']:.2f} reserved for work without a live cost reading"
     return out
 
 

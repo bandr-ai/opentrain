@@ -158,7 +158,7 @@ def test_plan_limit_lowers_at_once_and_asks_the_person_to_raise(tmp_path, monkey
     project = types.SimpleNamespace(state=tmp_path, services={"permissions": Perms()})
     ctx = types.SimpleNamespace(project=project, session_id="s1")
     monkeypatch.setattr(train, "_server", lambda c: types.SimpleNamespace(run=types.SimpleNamespace(run_id="r1")))
-    monkeypatch.setattr("opentrain.kernel.spend.chat_summary", lambda p, s: {"total_usd": 1.0})
+    monkeypatch.setattr("opentrain.kernel.spend.chat_summary", lambda p, s: {"spent_usd": 1.0})
     asyncio.run(train.plan_limit(ctx, usd=20, quote="keep it under $20"))
     assert limit(tmp_path, "r1") == 20.0 and not asked  # the first limit: no card
     asyncio.run(train.plan_limit(ctx, usd=5))

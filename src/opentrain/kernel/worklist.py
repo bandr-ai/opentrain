@@ -481,7 +481,7 @@ def room(project: Any, sid: str) -> dict[str, Any]:
         run_id = chat_run_id(project, sid)
         out["usd_limit"] = limit(project.state, run_id)
         out["usd_left"] = usd_room(project.state, run_id)
-        out["spent"] = float(chat_summary(project, sid)["total_usd"])
+        out["spent"] = float(chat_summary(project, sid)["spent_usd"])
     except Exception:  # noqa: BLE001 - no ledger: nothing known
         pass
     try:

@@ -215,7 +215,7 @@ def _budget(project: Any, sid: str | None) -> str:
     from opentrain.kernel import autonomy, spend
 
     run_id = spend.chat_run_id(project, sid)
-    spent = spend.summary(project.state, run_id)["total_usd"] if run_id else 0.0
+    spent = spend.chat_summary(project, sid)["spent_usd"] if run_id else 0.0
     room = spend.room(project.state, run_id) if run_id else None
     cap = spend.limit(project.state, run_id) if run_id else None
     money = f"${spent:.2f} spent" + (f", ${room:.2f} of ${cap:.2f} left" if cap is not None else ", no spend cap")

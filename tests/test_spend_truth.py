@@ -120,7 +120,7 @@ def test_the_state_line_shows_only_this_chats_spend(tmp_path):
     _ledger(project).reserve(1.0, "this chat's running run", "run_1")
     line = turn_state(project, sid)
     assert "this chat's spend $2.00 on finished work (GPU $2.00, API $0.00)" in line
-    assert "$1.00 more is work not settled yet, at its estimate or what it has cost so far" in line
+    assert "$1.00 reserved for work without a live cost reading" in line
     assert "left" not in line and "cap" not in line  # a spend, never a limit
 
 
@@ -534,3 +534,67 @@ def test_a_limit_counts_a_run_past_its_estimate_at_what_it_has_cost(tmp_path):
     assert at_limit(project.state, rid, 7.0) is None and room(project.state, run_id) == pytest.approx(3.0)
     with pytest.raises(LimitReached):
         led.reserve_budget(5.0, "another", run_id)
+
+
+def test_chat_reports_spend_and_forecast_separately_without_releasing_budget(live):
+    """The chat reads its spend from the board (#160); a partial reading is not a bill or the full reservation."""
+    from opentrain.kernel.spend import API, room, set_limit, spend_text
+    from opentrain.kernel.walls import _budget
+
+    p = live.hub.project(live.proj)
+    client = live.client(live.proj)
+    sid = client.post("/api/session", {"title": "spend regression"})["id"]
+    p.store.update("session", sid, {"metadata": {"run_id": "r160"}})
+    led = Ledger(p.state)
+    led.charge(0.18, "completed API calls", "r160", kind=API)
+    rid = led.reserve(4.47, "training", "r160")
+    set_limit(p.state, "r160", 5.0)
+
+    def figures():
+        return client.get("/api/board", session_id=sid)["spend"]
+
+    s = figures()
+    assert (s["spent_usd"], s["unmetered_usd"], s["remaining_usd"]) == (0.18, 4.47, 0)
+    led.so_far(rid, 0.0)  # a confirmed zero reading is different from an absent reading
+    s = figures()
+    assert (s["spent_usd"], s["remaining_usd"], s["unmetered_usd"]) == (0.18, 4.47, 0)
+    led.so_far(rid, 2.73)
+    s = figures()
+    assert (s["spent_usd"], s["spent_gpu_usd"], s["spent_api_usd"]) == (2.91, 2.73, 0.18)
+    assert (s["remaining_usd"], s["unmetered_usd"]) == (1.74, 0)
+    assert s["total_usd"] == 4.65 and room(p.state, "r160") == 0.35
+    assert "$2.91 spent" in _budget(p, sid)
+    assert "$2.91" in spend_text(p, sid) and "about $1.74 more" in spend_text(p, sid)
+    led.so_far(rid, 4.61)
+    s = figures()
+    assert (s["spent_usd"], s["remaining_usd"]) == (4.79, 0)
+    led.settle(rid, 4.55)
+    s = figures()
+    assert (s["spent_usd"], s["remaining_usd"], s["running_usd"]) == (4.73, 0, 0)
+
+
+def test_a_live_reading_on_the_job_updates_the_forecast_but_a_quote_does_not(tmp_path):
+    project, sid = _project(tmp_path)
+    project.store.update("session", sid, {"metadata": {"run_id": "r160"}})
+    led = _ledger(project)
+    rid = led.reserve(4.47, "training", "r160")
+    led.so_far(rid, 1.0)
+    job = project.store.create("job", {"session_id": sid, "state": "running", "kind": "command", "reservation": rid,
+                                       "cost_usd": 2.73, "cost_source": "metered"})
+    s = chat_summary(project, sid)
+    assert (s["spent_usd"], s["remaining_usd"]) == (2.73, 1.74)
+    project.store.update("job", job["id"], {"cost_usd": 4.47, "cost_source": "quote"})
+    assert chat_summary(project, sid)["spent_usd"] == 1.0
+
+
+def test_an_unrelated_open_quote_does_not_hide_a_jobs_confirmed_gpu_bill(tmp_path):
+    project, sid = _project(tmp_path)
+    project.store.update("session", sid, {"metadata": {"run_id": "r160"}})
+    led = _ledger(project)
+    led.charge(6.5, "eval's servers", "r160")
+    led.reserve(10, "a separate training run", "r160")
+    project.store.create("job", {"session_id": sid, "state": "succeeded", "kind": "eval",
+                                 "cost_usd": 7.8, "cost_source": "modal"})
+    s = chat_summary(project, sid)
+    assert (s["spent_gpu_usd"], s["spent_usd"], s["unmetered_usd"], s["remaining_usd"]) == (7.8, 7.8, 10, 0)
+    assert led.committed("r160") == 16.5

@@ -12,7 +12,7 @@ import ModelPage from "./pages/ModelPage";
 import TasksPage from "./pages/TasksPage";
 import RecipesPage from "./pages/RecipesPage";
 import ChatView from "./pages/ChatView";
-import { Boundary, Icon, money, onVisible, OpenTrainMark, pageHidden, same, throttle, Toasts, useMedia } from "./ui";
+import { Boundary, Icon, onVisible, OpenTrainMark, pageHidden, same, throttle, Toasts, useMedia } from "./ui";
 import BoardPage, { DropZone } from "./pages/Board";
 import GridPage from "./pages/Grid";
 import { EvalDetail } from "./pages/Evals";
@@ -314,8 +314,7 @@ function Workspace({ route, top, name, sideShown: shown, toggleSide, onAuthError
   }, []);
 
   const open = useMemo(() => openDecisions(artifacts), [artifacts]);
-  const chatSpend = useMemo(() => (sid ? spendOf(sid, jobs, sessions, board?.spend?.total_usd) : null), [sid, jobs, sessions, board]);
-  const spent = chatSpend?.usd ?? board?.spend?.total_usd ?? 0;
+  const spent = board?.spend?.spent_usd ?? 0;
   // Everything that waits on the person, in one place: a chat asking something, a page with a decision.
   const needsYou = useMemo(() => new Set([
     ...Object.entries(busy).filter(([, s]) => s === "waiting").map(([id]) => id),
@@ -492,22 +491,6 @@ function usePlans(_sessions: Session[]) {
   return { plans, savedPlan };
 }
 
-
-/** What one chat has spent (the ledger: GPU time and API calls; its jobs as the detail): the providers' bills where they are in,
- *  estimates until then. Null when the chat has run nothing that costs. */
-function spendOf(sid: string, jobs: Job[], sessions: Session[], ledger?: number) {
-  const mine = new Set([sid, ...sessions.filter((s) => s.parent_id === sid).map((s) => s.id)]);
-  const js = jobs.filter((j) => j.session_id && mine.has(j.session_id) && (j.cost_usd || j.state === "running"));
-  if (!js.length) return null;
-  const usd = ledger ?? js.filter((j) => j.kind !== "ladder").reduce((a, j) => a + (j.cost_usd || 0), 0);  // the server's one total: GPU and API, and bills for work nobody priced
-  const running = js.filter((j) => j.state === "running").length;
-  const estimated = js.filter((j) => (j.cost_usd || 0) > 0 && (!j.cost_source || j.cost_source === "estimate"));
-  return {
-    usd, running,
-    title: `${js.length} run${js.length > 1 ? "s" : ""}: ${js.map((j) => `${j.title} ${money(j.cost_usd)}`).join(", ")}` +
-      (estimated.length ? `. ${estimated.length === js.length ? "All" : estimated.length} still an estimate until the provider bills it.` : "."),
-  };
-}
 
 /** Where this tab is: the project's name, and the worktree when the tab was opened from one. */
 function ProjectName({ root, folder, fallback }: { root?: string; folder?: string; fallback?: string }) {

@@ -96,8 +96,9 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
 
     # what this chat's work has spent (zeros before its first paid step), and the whole project beside it
     chat = spend or {"gpu_usd": 0.0, "api_usd": 0.0, "total_usd": 0.0,
-                                                   "running_usd": 0.0}
-    spend = {**chat, "project_usd": summary(state, None)["total_usd"]}
+                    "running_usd": 0.0, "spent_usd": 0.0, "spent_gpu_usd": 0.0,
+                    "spent_api_usd": 0.0, "remaining_usd": 0.0, "unmetered_usd": 0.0}
+    spend = {**chat, "project_usd": summary(state, None)["spent_usd"]}
 
     versions = [v for v in reg.versions() if name and v.dataset == name]
     board_rows = scoreboard(state, name, live) if name else []

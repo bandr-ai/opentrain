@@ -48,9 +48,11 @@ export function UsageStrip({ sid }: { sid: string }) {
   const full = used && ctx?.window ? used / ctx.window : null;
   const hot = full != null && full >= 0.8;
   const ctxText = full == null ? (used ? tokens(used) : "—") : full < 0.01 ? "<1%" : `${Math.round(full * 100)}%`;
-  const spentText = b ? `${money(b.total_usd)} spent` : "";
-  const parts = b ? [`${money(b.gpu_usd)} GPU`, `${money(b.api_usd)} model APIs`,
-    ...(b.running_usd ? [`${money(b.running_usd)} of it running work at its estimate`] : [])].join(" · ") : "";
+  const recorded = b?.unmetered_usd ? "recorded" : "spent";
+  const forecast = b?.remaining_usd ? `about ${money(b.remaining_usd)} more to finish${b.unmetered_usd ? " metered work" : ""}` : "";
+  const spentText = b ? [`${money(b.spent_usd)} ${recorded}`, forecast].filter(Boolean).join(" · ") : "";
+  const parts = b ? [`${money(b.spent_gpu_usd)} GPU`, `${money(b.spent_api_usd)} model APIs`, forecast,
+    b.unmetered_usd ? `${money(b.unmetered_usd)} reserved without a live cost reading` : ""].filter(Boolean).join(" · ") : "";
   if (!b && full == null) return null;
   return (
     <div className="usage-wrap" ref={box}>
@@ -63,7 +65,7 @@ export function UsageStrip({ sid }: { sid: string }) {
         <div className="usage-pop chat-usage" role="group" aria-label="Context and spend">
           <div className="usage-c">
             <div title="GPU time for training, serving and scoring, and the API calls it makes. The agent's own model is not counted here. Never capped: only you stop paid work.">
-              This chat spent <b>{b ? money(b.total_usd) : "—"}</b></div>
+              This chat: <b>{b ? money(b.spent_usd) : "—"}</b> {recorded} so far</div>
             <span>{b ? parts : "Unavailable"}</span>
           </div>
           <div className="usage-c">

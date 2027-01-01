@@ -283,7 +283,7 @@ def test_the_final_report_is_given_the_ledgers_spend_not_the_chat_models_tokens(
                                       if m["role"] == "user"]
     spent = next(ln for t in texts for ln in t.splitlines() if ln.startswith("**Spent:**"))
     assert spent == ("**Spent:** $19.80 on finished work (GPU $19.80, API $0.00): billed $18.70, measured $0.00, accrued "
-                     "(not yet billed) $1.10; $3.50 more is work not settled yet, at its estimate or what it has cost so far. That is what "
+                     "(not yet billed) $1.10; $3.50 reserved for work without a live cost reading. That is what "
                      "the spend record has for this chat; its chat model's own tokens are not in it")
 
 

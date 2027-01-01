@@ -286,8 +286,11 @@ export type ModelRow = {
   effort_default?: string;
 };
 
-/** Dollars spent, from the ledger: running work counts at its estimate until it settles. Never a cap. */
-export type Spend = { gpu_usd: number; api_usd: number; total_usd: number; running_usd: number };
+/** The committed total includes reservations; spent excludes the part not yet observed. */
+export type Spend = {
+  gpu_usd: number; api_usd: number; total_usd: number; running_usd: number;
+  spent_usd: number; spent_gpu_usd: number; spent_api_usd: number; remaining_usd: number; unmetered_usd: number;
+};
 
 export type Status = {
   trainfile: string;

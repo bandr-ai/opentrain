@@ -822,3 +822,24 @@ test("Live: a graph with no values yet is not drawn: the script's own bar and it
   await until(async () => !(await live.getByRole("log").isVisible()));
   await p.close();
 });
+
+test("the chat's spend pill does not count the unspent part of a running job", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Part-way through training" });
+  const p = await browser.newPage({ storageState });
+  try {
+    await p.route("**/api/job", r => r.fulfill({ json: [
+      { id: "training", session_id: s.id, kind: "train", title: "Training", state: "running", cost_usd: 2.73 },
+    ] }));
+    await p.route("**/api/board?*", async route => {
+      const response = await route.fetch(), board = await response.json();
+      await route.fulfill({ json: { ...board, spend: { ...board.spend, total_usd: 4.65, running_usd: 4.47,
+        spent_usd: 2.91, spent_gpu_usd: 2.73, spent_api_usd: 0.18, remaining_usd: 1.74, unmetered_usd: 0 } } });
+    });
+    await p.goto(page(A, `#/c/${s.id}`));
+    const pill = p.getByRole("button", { name: /\$2\.91 spent.*about \$1\.74 more to finish/ });
+    await pill.click();
+    const details = await p.getByRole("group", { name: "Context and spend" }).innerText();
+    assert.match(details, /\$2\.73 GPU · \$0\.18 model APIs/);
+    assert.doesNotMatch(details, /\$4\.65/);
+  } finally { await p.close(); }
+});
