@@ -5,6 +5,7 @@ token by token, which is what on-policy distillation minimises). See ``framework
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any
 
 import common
@@ -35,6 +36,20 @@ def reporter(stopped: list[bool]):
                             kl=logs.get("kl"), token_acc=logs.get("mean_token_accuracy"),  # SFT logs token accuracy
                             tokens=tokens)
 
+        def on_evaluate(self, args, state, control, metrics=None, **kw):
+            if args.load_best_model_at_end:
+                loss = (metrics or {}).get("eval_loss")
+                if loss is None or not math.isfinite(loss):
+                    raise ValueError(f"epoch {state.epoch}: cannot select a checkpoint from eval_loss={loss}")
+                common.emit("validation", step=state.global_step, epoch=state.epoch, val_loss=float(loss))
+
+        def on_epoch_end(self, args, state, control, **kw):
+            # Trainer calls this even when interrupted partway through an epoch. Keep the resumable save
+            # but don't run (or select on) a partial epoch when the worker is trying to stop.
+            if (args.load_best_model_at_end and control.should_training_stop
+                    and (stopped[0] or state.global_step < state.max_steps)):
+                control.should_evaluate = False
+
         def on_step_end(self, args, state, control, **kw):
             if common.stop_requested() and not stopped[0]:
                 stopped[0] = True
@@ -56,22 +71,45 @@ sft_examples = common.sft_examples  # shared with every runner that trains SFT o
 
 def sft(spec, rows, s):
     import runtime
+    from diagnostics import validation_fraction, validation_split
+
+    fraction = validation_fraction(s.get("validation_fraction", 0))
+    evaluation = {}
+    if fraction:
+        train, validation = validation_split(rows, fraction, int(s.get("seed", 0)))
+        if not validation:
+            raise ValueError("epoch validation needs at least two distinct training groups; "
+                             "provide more data or set validation_fraction to 0")
+        common.log(f"epoch validation: {len(train)} training rows, {len(validation)} validation rows "
+                   "(from training data only, grouped before windowing)")
+        # Both sides must have the same answer mask and column layout even when only one contains tool calls.
+        data = common.answer_only(spec, train)
+        held = common.answer_only(spec, validation)
+    else:
+        data = sft_examples(spec, rows)
+
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
 
-    data = sft_examples(spec, rows)
+    if fraction:
+        evaluation["eval_dataset"] = Dataset.from_list(held)
     # the same resolution as OpenTrain's own SFT (``runtime.resolve_batch``): a pinned micro-batch, or "auto"
     # (measured once the model is loaded, in ``run``); the effective batch is never changed
     batch = runtime.resolve_batch(int(spec["batch_size"]), (spec.get("extra") or {}).get("device_batch", "auto"))
     if batch["note"]:
         common.emit("notice", text=batch["note"])
     BATCH[:] = [batch]
+    args = common_args(spec, s)
+    if fraction:
+        args.update(eval_strategy="epoch", save_strategy="epoch", load_best_model_at_end=True,
+                    metric_for_best_model="eval_loss", greater_is_better=False, prediction_loss_only=True,
+                    per_device_eval_batch_size=batch["device_batch"])
     cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=batch["device_batch"],
                     gradient_accumulation_steps=batch["accumulation"],
                     max_length=spec["max_tokens"], include_num_input_tokens_seen="non_padding",
-                    **common_args(spec, s), **runtime.tuning(spec.get("extra"), int(spec["lora_rank"]))["args"])
+                    **args, **runtime.tuning(spec.get("extra"), int(spec["lora_rank"]))["args"])
     return lambda cb: SFTTrainer(model=spec["base_model"], args=cfg, train_dataset=Dataset.from_list(data),
-                                 peft_config=lora(spec), callbacks=[cb])
+                                 peft_config=lora(spec), callbacks=[cb], **evaluation)
 
 
 def grpo_reward(score):
@@ -162,6 +200,11 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
     trainer = BUILD[method](spec, rows, s)(reporter(stopped))
     common.log(f"TRL {method}: {type(trainer).__name__} on {spec['base_model']}")
     found, capped = common.durable(trainer, spec, out)  # saves on the volume; goes on from extra.resume_from
+    selecting = method == "sft" and bool(s.get("validation_fraction"))
+    if selecting:
+        # Trainer deletes the last checkpoint at train end with limit=1 if it differs from the best.
+        # Export the best weights for inference, but always resume the optimizer from the latest step.
+        trainer.args.save_total_limit = max(2, trainer.args.save_total_limit)
     resume = found[1] if found else None
 
     def train() -> None:
@@ -183,9 +226,28 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
         runtime.train_fitting(trainer, batch, train, common.log, said)
     else:
         train()
+    selection = {}
+    if selecting:
+        state = trainer.state
+        if state.best_model_checkpoint:
+            best = Path(state.best_model_checkpoint)
+            # Transformers warns and continues if the saved weights have disappeared. Never label that
+            # fallback as the best, for instance when a resumed run references a removed earlier save.
+            if not any((best / f"adapter_model.{ext}").is_file() for ext in ("safetensors", "bin")):
+                raise RuntimeError(f"selected adapter weights missing at {best}; cannot export the best checkpoint")
+            epoch = next((row["epoch"] for row in state.log_history
+                          if row.get("step") == state.best_global_step and "eval_loss" in row), None)
+            if epoch is None:
+                raise RuntimeError(f"no epoch validation result for selected checkpoint {best}")
+            selection = {"epoch": epoch, "step": state.best_global_step, "eval_loss": state.best_metric}
+            common.log(f"exporting epoch {epoch:g}, step {selection['step']}: lowest validation loss "
+                       f"{selection['eval_loss']:.5f}; resume uses the newest save")
+        else:
+            common.log("no complete epoch was evaluated; exporting the latest weights without a selection")
     trainer.save_model(out)
     common.finish(out, method=method, steps=trainer.state.global_step, stopped_early=stopped[0],
                   **({"stopped_at_cap": True, "step": trainer.state.global_step} if capped else {}),
+                  **({"selected_checkpoint": selection} if selection else {}),
                   **({"resumed_from": found[0]} if found else {}))
 
 

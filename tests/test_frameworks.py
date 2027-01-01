@@ -16,7 +16,7 @@ from opentrain.recipes import frameworks
 from opentrain.recipes.backends import algorithm, check
 
 ROOT = Path(__file__).parents[1] / "src/opentrain/recipes"
-ON = {"thinking": True, "prefer": "shortest", "length_penalty": 0.3, "lora_target": "attention"}
+ON = {"thinking": True, "prefer": "shortest", "length_penalty": 0.3, "lora_target": "attention", "validation_fraction": .1}
 
 
 def _spec(method, **extra):

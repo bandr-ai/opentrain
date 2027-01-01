@@ -147,10 +147,16 @@ def check(trainer: str, spec: TrainSpec) -> None:
             raise ValueError(f"max_new_tokens {s['max_new_tokens']} leaves no room for a prompt in the sampler's "
                              f"{limit}-token context (max_tokens); raise max_tokens or lower max_new_tokens")
     if not trains_whole_sessions(trainer, cap.framework) and spec.method == "sft" and Path(spec.data).is_file():
+        from opentrain.recipes.data.diagnostics import validation_group
+
+        need_validation = cap.framework == "trl" and bool((spec.extra or {}).get("validation_fraction"))
+        groups = set()
         for line in jsonl.lines(Path(spec.data).read_text()):
             if not line.strip():
                 continue
             row = json.loads(line)
+            if need_validation and len(groups) < 2:
+                groups.add(validation_group(row))
             if not cap.traces and is_agent_trace(row):
                 from opentrain.recipes.frameworks import NATIVE, everywhere
 
@@ -162,6 +168,9 @@ def check(trainer: str, spec: TrainSpec) -> None:
                 raise ValueError(f"{cap.framework} on {trainer} cannot train whole sessions: it would train the turns "
                                  "marked train: false and cut sessions longer than max_tokens. Train them on modal "
                                  "or runpod (OpenTrain's own loop) or tinker")
+        if need_validation and len(groups) < 2:
+            raise ValueError("epoch validation needs at least two distinct training groups; "
+                             "provide more data or set validation_fraction to 0")
 
 
 def spec_to_dict(spec: TrainSpec) -> dict[str, Any]:

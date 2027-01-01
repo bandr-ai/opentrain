@@ -80,6 +80,15 @@ The math for `rejection`, `opd` and `rl` is one file (`recipes/backends/algorith
 each trainer runs, and which recipe settings it applies, is declared in `opentrain/frameworks` and
 shown by the `backends` tool. A setting a trainer would not apply is refused before anything is paid.
 
+For SFT with `framework trl` on Modal, set `extra.validation_fraction` to a fraction such as `0.1`
+to evaluate and save after every complete epoch. Validation is split from the **training rows**, by session
+(or identical conversation) before windowing, using the run's seed. It never reads the sealed test set.
+The adapter exported for inference is the epoch with the lowest validation loss (ties keep the earlier epoch);
+`resume_from` still continues from the newest complete save, not from the selected adapter. At least two
+saves may be kept so the best and latest both survive. If stopped before the first evaluation, the run
+keeps its latest weights without claiming a best epoch. Omitted or `0`: train on all rows as before.
+Preview without starting a job: `opentrain frameworks trl --method sft --set validation_fraction=0.1`.
+
 With thinking on (the dataset's `inference.thinking`), `sft` needs answers that show their reasoning
 (a `<think>...</think>` block): on answer-only rows it would teach the model to skip its thinking. The
 recipe says so and lists what would work (add the reasoning, turn thinking off, or `rejection` / `rl`,

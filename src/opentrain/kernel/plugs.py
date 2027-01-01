@@ -52,7 +52,7 @@ def trainer_defaults(trainer: str, method: str | None) -> dict[str, Any]:
     return {}
 
 
-RECIPE_OPTIONS = ("thinking", "prefer", "length_penalty", "lora_target")
+RECIPE_OPTIONS = ("thinking", "prefer", "length_penalty", "lora_target", "validation_fraction")
 """Recipe settings (``TrainSpec.extra`` keys) that change what is learned. A loop that does not apply one
 refuses it up front instead of dropping it, so a run never claims a recipe it did not run."""
 

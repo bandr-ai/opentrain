@@ -21,7 +21,7 @@ FRAMEWORK = External(
     methods=("sft", "rl", "opd"),
     # thinking: the host stamps it on every row (``modal_backend.template_rows``) and the runner renders with it
     # SFT applies every tuning setting (``runtime.tuning``); RL and OPD the LoRA ones
-    options={"sft": ("thinking", "lora_target", *TUNING),
+    options={"sft": ("thinking", "lora_target", "validation_fraction", *TUNING),
              "rl": ("thinking", "length_penalty", "lora_target", "lora_alpha", "lora_dropout"),
              "opd": ("thinking", "lora_target", "lora_alpha", "lora_dropout")},
     docs="trl 1.19.0: SFTTrainer, GRPOTrainer(reward_funcs, peft_config), trl.experimental.gkd.GKDTrainer",

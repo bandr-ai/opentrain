@@ -127,17 +127,25 @@ def report(rows: list[dict[str, Any]], max_tokens: int = REQUEST_MAX_TOKENS) -> 
             "review_examples": rows[:3], "loss_weighting": "per-token, normalized across each batch"}
 
 
+def validation_fraction(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value < 1:
+        raise ValueError("validation_fraction must be a number from 0 (off) to less than 1")
+    return float(value)
+
+
+def validation_group(row: dict[str, Any]) -> str:
+    return (row.get("meta") or {}).get("trace") or hashlib.sha256(
+        json.dumps(row["messages"], sort_keys=True).encode()).hexdigest()
+
+
 def validation_split(rows: list[dict[str, Any]], fraction: float = .05, seed: int = 0):
     """Split by session identity before windowing, keeping all parts of a session on one side."""
     if not 0 <= fraction < 1:
         raise ValueError("validation_fraction must be between 0 and 1")
-    def key(row):
-        return row.get("meta", {}).get("trace") or hashlib.sha256(
-            json.dumps(row["messages"], sort_keys=True).encode()).hexdigest()
-    keys = sorted({key(r) for r in rows}, key=lambda k: hashlib.sha256(f"{seed}:{k}".encode()).hexdigest())
+    keys = sorted({validation_group(r) for r in rows}, key=lambda k: hashlib.sha256(f"{seed}:{k}".encode()).hexdigest())
     n = min(len(keys) - 1, max(1, round(len(keys) * fraction))) if fraction and len(keys) >= 2 else 0
     held = set(keys[:n])
-    return [r for r in rows if key(r) not in held], [r for r in rows if key(r) in held]
+    return [r for r in rows if validation_group(r) not in held], [r for r in rows if validation_group(r) in held]
 
 
 def check(diagnostics: dict[str, Any]) -> str:

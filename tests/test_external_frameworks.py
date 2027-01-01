@@ -132,7 +132,8 @@ def test_the_cli_dry_run(capsys):
 # ------------------------------------------------------------------ Modal's side
 
 
-def test_a_framework_job_on_modal_uses_the_framework_image_and_records_its_steps(monkeypatch, tmp_path):
+@pytest.mark.parametrize("method", ["rl", "sft"])
+def test_a_framework_job_on_modal_uses_the_framework_image_and_records_its_steps(monkeypatch, tmp_path, method):
     seen = {}
     events = [{"event": "started", "gpu": "NVIDIA H100 80GB HBM3", "versions": {"framework": "trl"}},
               {"event": "out", "line": "INFO some vllm chatter"},
@@ -140,6 +141,12 @@ def test_a_framework_job_on_modal_uses_the_framework_image_and_records_its_steps
               {"event": "step", "step": 1, "total": 2, "loss": 0.3, "reward": 0.5, "seconds": 1},
               {"event": "step", "step": 2, "total": 2, "loss": 0.2, "reward": 0.75, "seconds": 2},
               {"event": "done", "adapter": "/vol/adapters/j", "steps": 2, "seconds": 3}]
+
+    if method == "sft":
+        for ev in events:
+            ev.pop("reward", None)
+        events.insert(-1, {"event": "validation", "epoch": 1., "step": 2, "val_loss": .45})
+        events[-1]["selected_checkpoint"] = {"epoch": 1., "step": 2, "eval_loss": .45}
 
     def load_app(**env):
         seen.update(env)
@@ -157,15 +164,21 @@ def test_a_framework_job_on_modal_uses_the_framework_image_and_records_its_steps
     data = tmp_path / "d.jsonl"
     data.write_text("\n".join(json.dumps(r) for r in ROWS))
     store = JobStore(tmp_path)
-    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, method="rl", framework="trl",
-                     extra={"grader": GRADER, "steps": 2})
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, method=method, framework="trl",
+                     extra={"grader": GRADER, "steps": 2} if method == "rl" else {"validation_fraction": .5})
     job = store.new("modal", spec, gpu=["H100"])
     modal_backend.run(store, job)
     got = store.load(job["job_id"])
     assert seen["OT_MODAL_MODE"] == "framework" and json.loads(seen["OT_FW"])["runner"] == "trl_run.py"
     # the runner gets the rows as they are, stamped with the run's thinking switch (rendered by TRL per example)
     assert seen["rows"] == [{**r, "chat_template_kwargs": {"enable_thinking": False}} for r in ROWS]
-    assert got["state"] == "succeeded" and got["checkpoint"] == f"modal://{job['job_id']}" and got["reward"] == 0.75
+    assert got["state"] == "succeeded" and got["checkpoint"] == f"modal://{job['job_id']}"
+    if method == "rl":
+        assert got["reward"] == .75 and "selected_checkpoint" not in got
+    else:
+        assert got["selected_checkpoint"] == events[-1]["selected_checkpoint"]
+        assert got["validation_loss"] == got["metrics"]["val_loss"] == .45
+        assert got["loss"] == .2  # validation does not invent new training loss
     log = store.log_path(job["job_id"]).read_text()
     assert "CUDA out of memory" in log and "vllm chatter" not in log and "with trl" in log
 
@@ -186,7 +199,7 @@ def test_the_modal_app_defines_the_framework_mode():
 
 @pytest.fixture
 def runners(monkeypatch):
-    for d in (ROOT / "frameworks/runners", ROOT / "backends"):
+    for d in (ROOT / "frameworks/runners", ROOT / "backends", ROOT / "data"):
         monkeypatch.syspath_prepend(str(d))
     names = ("common", "trl_run", "unsloth_run", "art_run", "skyrl_run", "skyrl_env", "algorithm", "gpu_train", "graders",
              "checkpoints")
@@ -759,3 +772,90 @@ def test_unsloth_runs_on_opentrains_exact_versions_from_pinned_commits():
     assert any(unsloth.UNSLOTH_COMMIT in p for p in img["pip"]) and any(unsloth.ZOO_COMMIT in p for p in img["pip"])
     assert img["env"]["UNSLOTH_DISABLE_STATISTICS"] == "1"
     assert {"fastpath.py", "trl_run.py"} <= set(img["files"])
+
+
+def test_trl_epoch_validation_splits_training_rows_and_keeps_resume_separate(runners, monkeypatch, tmp_path):
+    """One trace is indivisible even when it spans rows; HF selects minimum validation loss, not train loss."""
+    made = {}
+
+    class Trainer(HF):
+        def __init__(self, model, args, train_dataset, eval_dataset, peft_config, callbacks):
+            self.args = args
+            self.state = types.SimpleNamespace(global_step=9, best_metric=0.3,
+                                               best_global_step=3, best_model_checkpoint=str(out / "checkpoints/checkpoint-3"),
+                                               log_history=[{"step": 3, "epoch": 1., "eval_loss": .3}])
+            made.update(args=args, train=train_dataset, val=eval_dataset)
+            self.cb = callbacks[0]
+
+        def train(self, resume_from_checkpoint=None):
+            made["resume"] = resume_from_checkpoint
+
+        def save_model(self, out):
+            Path(out).mkdir(parents=True, exist_ok=True)
+            Path(out, "adapter_config.json").write_text("{}")
+
+    monkeypatch.setitem(sys.modules, "trl", types.SimpleNamespace(SFTConfig=Cfg, SFTTrainer=Trainer))
+    monkeypatch.setattr(runners, "answer_only", lambda spec, rows, **kw: [r["meta"]["trace"] for r in rows])
+    import trl_run
+
+    out = tmp_path / "j"
+    for n in (3, 8):  # the run already has saves: 3 was best for inference, 8 was last for resuming training
+        path = out / "checkpoints" / f"checkpoint-{n}"
+        path.mkdir(parents=True)
+        (path / "trainer_state.json").write_text("{}")
+        (path / "adapter_model.safetensors").touch()
+    rows = [dict(ROWS[i % 2], meta={"trace": str(i // 2)}) for i in range(8)]
+    spec = {"method": "sft", "base_model": "model", "lora_rank": 4, "learning_rate": .001, "epochs": 3,
+            "batch_size": 2, "max_tokens": 128,
+            "extra": {"validation_fraction": .25, "checkpoint_keep": 1, "device_batch": 2}}
+    trl_run.run(spec, rows, str(out))
+    cfg = made["args"]
+    assert len(made["train"]) == 6 and len(made["val"]) == 2
+    assert set(made["train"]).isdisjoint(made["val"])
+    assert cfg.save_strategy == cfg.eval_strategy == "epoch" and cfg.load_best_model_at_end
+    assert cfg.metric_for_best_model == "eval_loss" and cfg.greater_is_better is False
+    assert cfg.save_total_limit == 2 and cfg.per_device_eval_batch_size == 2
+    assert made["resume"] == str(out / "checkpoints/checkpoint-8")
+
+
+def test_trl_epoch_validation_rejects_an_unsplittable_request(runners, tmp_path):
+    import trl_run
+
+    rows = [dict(r, meta={"trace": "one-session"}) for r in ROWS]
+    path = tmp_path / "rows.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)))
+    from opentrain.recipes.backends import check
+
+    request = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=path, framework="trl", extra={"validation_fraction": .1})
+    with pytest.raises(ValueError, match="at least two"):
+        check("modal", request)
+    # The shipped runner checks too if invoked without the host. No model download and no silently unvalidated best.
+    spec = {"method": "sft", "base_model": "model", "extra": {"validation_fraction": .1}}
+    with pytest.raises(ValueError, match="at least two"):
+        trl_run.sft(spec, rows, spec["extra"])
+
+
+@pytest.mark.parametrize("value", [-.1, 1, float("nan"), True, "oops"])
+def test_bad_trl_validation_fraction_is_refused_before_training(value):
+    with pytest.raises(ValueError, match="validation_fraction"):
+        frameworks.check(_spec("sft", validation_fraction=value), "modal")
+
+
+def test_validation_is_method_specific():
+    frameworks.check(_spec("sft", validation_fraction=.2), "modal")
+    with pytest.raises(ValueError, match="does not apply validation_fraction"):
+        frameworks.check(_spec("rl", validation_fraction=.2), "modal")
+
+
+
+def test_trl_validation_rejects_nonfinite_metrics_and_respects_stop(runners):
+    import trl_run
+
+    cb = trl_run.reporter([False])
+    args = Cfg(load_best_model_at_end=True)
+    state = Cfg(global_step=2, max_steps=5, epoch=0.7)
+    control = Cfg(should_training_stop=True, should_evaluate=True, should_save=True)
+    cb.on_epoch_end(args, state, control)
+    assert not control.should_evaluate and control.should_save
+    with pytest.raises(ValueError, match="cannot select"):
+        cb.on_evaluate(args, state, control, {"eval_loss": float("nan")})

@@ -264,6 +264,10 @@ def check(spec: TrainSpec, trainer: str) -> Capabilities:
         if begins is not None and not begins.starts:
             raise ValueError(f"{who} trains from the base model only, so it cannot go on from {start}: leave framework "
                              "out (unsloth, or OpenTrain's own loop)")
+    if name == "trl" and "validation_fraction" in (spec.extra or {}):
+        from opentrain.recipes.data.diagnostics import validation_fraction
+
+        validation_fraction(spec.extra["validation_fraction"])
     applied = ATTEMPT_OPTIONS if env == "attempts" else cap.options.get(spec.method, ())
     bad = [k for k in RECIPE_OPTIONS if _set((spec.extra or {}).get(k)) and k not in applied]
     if bad:

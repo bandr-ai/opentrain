@@ -35,6 +35,7 @@ def shipped(runner: str) -> dict[str, Path]:
     recipes and the graders."""
     return {runner: RUNNERS / runner, "common.py": RUNNERS / "common.py",
             "gpu_train.py": BACKENDS / "gpu_train.py", "algorithm.py": BACKENDS / "algorithm.py",
+            "diagnostics.py": BACKENDS.parent / "data" / "diagnostics.py",  # TRL splits by trace before windowing
             "defaults.py": BACKENDS.parent / "defaults.py",  # algorithm reads its settings from it
             "checkpoints.py": BACKENDS / "checkpoints.py",  # gpu_train imports it and windows at the top
             "runtime.py": BACKENDS / "runtime.py",  # measured settings, memory and the libraries' notices

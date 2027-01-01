@@ -1006,6 +1006,9 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0, launch:
             st["last_note"] = ev["note"]
             store.log(jid, ev["note"])
             store.update(jid, detail=f"{ev['note']} · {gpu}", cost_usd=cost)
+        elif ev["event"] == "validation":  # not a training step: don't invent a zero loss or advance the clock
+            store.log(jid, f"epoch {ev['epoch']:g}, step {ev['step']}: validation loss {ev['val_loss']:.5f}")
+            store.update(jid, validation_loss=ev["val_loss"], metrics={"val_loss": ev["val_loss"]})
         elif ev["event"] == "checkpoint":  # a resumable save on the volume: what a failed run can go on from
             from opentrain.recipes.backends.checkpoints import save_record, saved_note
 
@@ -1043,6 +1046,7 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0, launch:
                          **({"partial": {k: part[k] for k in ("step", "of", "why")}} if part else {}),
                          **({"adapter_layers": {k: layers[k] for k in ("ok", "matched", "of", "renamed", "note")
                                                 if k in layers}} if layers else {}),
+                         **({"selected_checkpoint": ev["selected_checkpoint"]} if ev.get("selected_checkpoint") else {}),
                          trained_with=said.split(" · ")[0],
                          detail=f"{warn}{early}done in {round(ev['seconds'] / 60, 1)} min on {gpu} · ${cost:.2f} · "
                                 f"{said}")

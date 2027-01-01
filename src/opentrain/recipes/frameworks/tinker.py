@@ -12,7 +12,8 @@ def capabilities(trainer: str) -> Capabilities | None:
     if trainer != "tinker":
         return None
     return Capabilities("tinker", "tinker", ("sft", "rejection", "opd", "rl"),
-                        {"sft": ("thinking", "lora_target"), "rejection": ("thinking", "prefer", "lora_target"),
+                        {"sft": ("thinking", "lora_target", "validation_fraction"),
+                         "rejection": ("thinking", "prefer", "lora_target"),
                          "opd": ("thinking", "lora_target"), "rl": ("thinking", "length_penalty", "lora_target")},
                         traces=True, attempts=("rl",),
                         note="thinking picks the renderer (qwen3_5 or qwen3_5_disable_thinking) for training and "
